@@ -40,8 +40,8 @@ Query → Retrieval (BM25/Dense/Hybrid) → LLM Generation → Claim Extraction
 ### 1. Clone and Install
 
 ```bash
-git clone https://github.com/VineetDode/RAG-HALLUCINATION-DETECTION.git
-cd RAG-HALLUCINATION-DETECTION
+git clone [https://github.com/Rajkumar9mak/AI-Hallucination-detection.git]
+cd AI-HALLUCINATION-DETECTION
 python -m venv venv
 venv\Scripts\activate      # Windows
 pip install -r requirements.txt
