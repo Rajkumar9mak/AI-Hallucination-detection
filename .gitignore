@@ -27,6 +27,11 @@ env/
 data/indexes/
 data/documents/
 data/results/
+data/datasets/fever/
+data/datasets/ragtruth/
+data/datasets/fava/
+data/datasets/truthfulqa/
+data/datasets/validation_reports/
 
 # ── Model caches ──────────────────────────────────────
 models/

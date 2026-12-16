@@ -1,12 +1,14 @@
 """
-Text chunking module for the RAG Hallucination Detection system.
+Structure-aware text chunking module for the RAG Hallucination Detection system.
 
-Splits cleaned document text into overlapping chunks while preserving
-document/page metadata for evidence traceability.
+Splits cleaned document text along heading, paragraph, table-row, and sentence
+boundaries while preserving document ID, source name, page number, section, and
+character offset metadata for full evidence traceability.
 """
 
 import hashlib
 import logging
+import re
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,282 @@ def _generate_document_id(source_name: str) -> str:
     return hashlib.sha256(source_name.encode()).hexdigest()[:12]
 
 
+_HEADING_LINE_RE = re.compile(
+    r"^(?:#{1,6}\s+.+|(?:section|chapter|part)\s+\d+(?:\.\d+)*[:.\s-]+[A-Za-z].+|\d+(?:\.\d+)*\.?\s+[A-Za-z][^\n]{1,75})$",
+    re.IGNORECASE,
+)
+
+
+def _is_heading_line(line: str) -> Optional[str]:
+    """Return normalized heading title if a line looks like a section heading."""
+    stripped = line.strip()
+    if not stripped or len(stripped) > 90:
+        return None
+    if stripped.startswith("#"):
+        title = stripped.lstrip("#").strip()
+        return title or None
+    if _HEADING_LINE_RE.match(stripped) and not stripped.endswith((".", "?", ";", ",")):
+        return stripped
+    return None
+
+
+def _split_long_text_units(
+    text: str,
+    base_offset: int,
+    max_len: int,
+    overlap: int,
+) -> list[dict]:
+    """
+    Split an oversized prose paragraph along sentence/word boundaries with overlap,
+    tracking exact character offsets relative to the page text.
+    """
+    units: list[dict] = []
+    n = len(text)
+    if n <= max_len:
+        return [{"text": text, "char_start": base_offset, "char_end": base_offset + n}]
+
+    start = 0
+    step_min = max(1, max_len - overlap)
+    while start < n:
+        end = min(n, start + max_len)
+        if end < n:
+            # Look back within 25% of max_len for sentence break, else space
+            window_floor = max(start + 1, end - max(20, int(max_len * 0.25)))
+            best_sentence = -1
+            for idx in range(end, window_floor - 1, -1):
+                if text[idx - 1] in ".!?\n":
+                    best_sentence = idx
+                    break
+            if best_sentence > start:
+                end = best_sentence
+            else:
+                space_pos = text.rfind(" ", window_floor, end)
+                if space_pos > start:
+                    end = space_pos
+
+        seg = text[start:end].strip()
+        if seg:
+            lead_trim = len(text[start:end]) - len(text[start:end].lstrip())
+            seg_start = base_offset + start + lead_trim
+            units.append({
+                "text": seg,
+                "char_start": seg_start,
+                "char_end": seg_start + len(seg),
+            })
+
+        if end >= n:
+            break
+
+        next_start = max(start + 1, end - overlap)
+        # Align overlap start forward to a clean word boundary if possible
+        if overlap > 0 and next_start < end and next_start > 0 and text[next_start - 1] not in " \n":
+            ws = text.find(" ", next_start, end)
+            if ws != -1 and (end - ws) >= max(10, overlap // 3):
+                next_start = ws + 1
+        # Avoid stalling
+        if next_start <= start:
+            next_start = start + step_min
+        start = next_start
+
+    return units
+
+
+def _split_table_block(
+    block_text: str,
+    base_offset: int,
+    max_len: int,
+) -> list[dict]:
+    """
+    Keep table blocks intact whenever <= max_len; otherwise split on row
+    boundaries while repeating the column header row for context continuity.
+    """
+    if len(block_text) <= max_len:
+        return [{
+            "text": block_text,
+            "char_start": base_offset,
+            "char_end": base_offset + len(block_text),
+            "chunk_type": "table",
+        }]
+
+    raw_lines = block_text.splitlines()
+    prefix_lines: list[str] = []
+    data_start_idx = 0
+    if raw_lines and raw_lines[0].strip().startswith("[Table"):
+        prefix_lines.append(raw_lines[0].strip())
+        data_start_idx = 1
+    if data_start_idx < len(raw_lines):
+        prefix_lines.append(raw_lines[data_start_idx])
+        data_start_idx += 1
+
+    header_block = "\n".join(prefix_lines)
+    rows = raw_lines[data_start_idx:]
+    if not rows:
+        # Single header line longer than max_len: fall back cleanly to line slice
+        return [{
+            "text": piece["text"],
+            "char_start": piece["char_start"],
+            "char_end": piece["char_end"],
+            "chunk_type": "table",
+        } for piece in _split_long_text_units(block_text, base_offset, max_len, overlap=0)]
+
+    chunks: list[dict] = []
+    cur_lines = list(prefix_lines)
+    approx_offset = base_offset
+
+    for row in rows:
+        candidate = "\n".join(cur_lines + [row])
+        if len(candidate) <= max_len:
+            cur_lines.append(row)
+        else:
+            emitted = "\n".join(cur_lines)
+            if emitted.strip():
+                chunks.append({
+                    "text": emitted,
+                    "char_start": approx_offset,
+                    "char_end": min(base_offset + len(block_text), approx_offset + len(emitted)),
+                    "chunk_type": "table",
+                })
+                approx_offset += len(emitted) + 1
+            # Start continuation chunk with header repeated if it fits
+            if len(header_block) + 1 + len(row) <= max_len:
+                cur_lines = list(prefix_lines) + [row]
+            else:
+                cur_lines = [row[:max_len]]
+
+    if len(cur_lines) > len(prefix_lines) or not chunks:
+        emitted = "\n".join(cur_lines)
+        if emitted.strip():
+            chunks.append({
+                "text": emitted,
+                "char_start": approx_offset,
+                "char_end": min(base_offset + len(block_text), approx_offset + len(emitted)),
+                "chunk_type": "table",
+            })
+    return chunks
+
+
+def _extract_structural_blocks(text: str, initial_section: Optional[str] = None) -> list[dict]:
+    """
+    Parse text into ordered structural blocks (headings attached to content,
+    table blocks, and prose paragraphs) with character spans and active section.
+    """
+    blocks: list[dict] = []
+    current_section = initial_section
+    n = len(text)
+    pos = 0
+
+    # Walk paragraph chunks delimited by blank lines, keeping contiguous pipe/table blocks grouped
+    raw_paras = re.split(r"(\n\s*\n)", text)
+    for part in raw_paras:
+        part_len = len(part)
+        if not part.strip():
+            pos += part_len
+            continue
+
+        stripped = part.strip()
+        lead_ws = len(part) - len(part.lstrip())
+        b_start = pos + lead_ws
+        b_end = b_start + len(stripped)
+        pos += part_len
+
+        lines = stripped.splitlines()
+        first_heading = _is_heading_line(lines[0]) if lines else None
+        if first_heading:
+            current_section = first_heading
+
+        # Check if this block contains a structured table
+        is_table = (
+            stripped.startswith("[Table")
+            or (len(lines) >= 2 and all("|" in ln for ln in lines[:min(len(lines), 4)]))
+        )
+        blocks.append({
+            "text": stripped,
+            "char_start": b_start,
+            "char_end": b_end,
+            "section": current_section,
+            "is_heading_only": bool(first_heading and len(lines) == 1),
+            "is_table": is_table,
+        })
+
+    # Attach heading-only blocks to their following sibling block so headings stay with context
+    merged_blocks: list[dict] = []
+    i = 0
+    while i < len(blocks):
+        blk = blocks[i]
+        if blk["is_heading_only"] and i + 1 < len(blocks):
+            nxt = blocks[i + 1]
+            combined_text = f"{blk['text']}\n{nxt['text']}"
+            merged_blocks.append({
+                "text": combined_text,
+                "char_start": blk["char_start"],
+                "char_end": nxt["char_end"],
+                "section": blk["section"] or nxt["section"],
+                "is_heading_only": False,
+                "is_table": nxt["is_table"],
+            })
+            i += 2
+        else:
+            merged_blocks.append(blk)
+            i += 1
+
+    return merged_blocks
+
+
+def _legacy_sliding_window_chunk_text(
+    text: str,
+    chunk_size: int = 512,
+    chunk_overlap: int = 50,
+    source_name: str = "unknown",
+    page_number: Optional[int] = None,
+    document_id: Optional[str] = None,
+    section: Optional[str] = None,
+) -> list[dict]:
+    """Legacy character sliding-window chunker kept for fallback comparison."""
+    doc_id = document_id or _generate_document_id(source_name)
+    chunks: list[dict] = []
+    step = chunk_size - chunk_overlap
+    start = 0
+    chunk_index = 0
+
+    while start < len(text):
+        end = start + chunk_size
+        if end < len(text):
+            search_start = end - int(chunk_size * 0.2)
+            best_break = -1
+            for i in range(end, max(search_start, start), -1):
+                if i < len(text) and text[i - 1] in ".!?\n":
+                    best_break = i
+                    break
+            if best_break > start:
+                end = best_break
+
+        chunk_text_content = text[start:end].strip()
+        if chunk_text_content:
+            chunks.append({
+                "chunk_id": _generate_chunk_id(doc_id, chunk_index, page_number),
+                "document_id": doc_id,
+                "source_name": source_name,
+                "page_number": page_number,
+                "section": section,
+                "text": chunk_text_content,
+                "metadata": {
+                    "chunk_index": chunk_index,
+                    "char_start": start,
+                    "char_end": start + len(chunk_text_content),
+                    "chunk_size": chunk_size,
+                    "chunk_overlap": chunk_overlap,
+                    "section": section,
+                    "chunk_type": "prose",
+                    "chunking_strategy": "sliding_window",
+                },
+            })
+            chunk_index += 1
+        start += step
+        if step <= 0:
+            break
+    return chunks
+
+
 def chunk_text(
     text: str,
     chunk_size: int = 512,
@@ -31,24 +309,15 @@ def chunk_text(
     source_name: str = "unknown",
     page_number: Optional[int] = None,
     document_id: Optional[str] = None,
+    section: Optional[str] = None,
+    strategy: str = "structure_aware",
 ) -> list[dict]:
     """
-    Split a text string into overlapping chunks with metadata.
+    Split text into overlapping, structure-aware chunks with full metadata.
 
-    Uses a character-level sliding window. Attempts to break at sentence
-    boundaries within a tolerance window to avoid cutting mid-sentence.
-
-    Args:
-        text: The text to chunk.
-        chunk_size: Target number of characters per chunk.
-        chunk_overlap: Number of overlapping characters between chunks.
-        source_name: Original document file name.
-        page_number: Page number within the source document.
-        document_id: Unique document identifier (auto-generated if None).
-
-    Returns:
-        List of chunk dicts with keys:
-            chunk_id, document_id, source_name, page_number, text, metadata.
+    Preserves heading/section continuity, keeps tables intact where possible (or
+    splits on row boundaries with repeated headers), respects paragraph and
+    sentence boundaries, avoids orphan micro-chunks, and records exact offsets.
     """
     if not text or not text.strip():
         return []
@@ -63,55 +332,128 @@ def chunk_text(
             f"chunk_size ({chunk_size})"
         )
 
-    if document_id is None:
-        document_id = _generate_document_id(source_name)
+    doc_id = document_id or _generate_document_id(source_name)
+
+    if strategy == "sliding_window":
+        return _legacy_sliding_window_chunk_text(
+            text=text,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            source_name=source_name,
+            page_number=page_number,
+            document_id=doc_id,
+            section=section,
+        )
+
+    structural_blocks = _extract_structural_blocks(text, initial_section=section)
+    if not structural_blocks:
+        return []
+
+    # Expand oversized blocks without breaking table rows or mid-sentence where avoidable
+    atomic_units: list[dict] = []
+    for blk in structural_blocks:
+        if blk["is_table"]:
+            for sub in _split_table_block(blk["text"], blk["char_start"], chunk_size):
+                atomic_units.append({
+                    **sub,
+                    "section": blk["section"],
+                })
+        elif len(blk["text"]) > chunk_size:
+            for sub in _split_long_text_units(blk["text"], blk["char_start"], chunk_size, chunk_overlap):
+                atomic_units.append({
+                    **sub,
+                    "section": blk["section"],
+                    "chunk_type": "prose",
+                })
+        else:
+            atomic_units.append({
+                "text": blk["text"],
+                "char_start": blk["char_start"],
+                "char_end": blk["char_end"],
+                "section": blk["section"],
+                "chunk_type": "prose",
+            })
+
+    # Pack adjacent units into chunks within the same section when they fit in chunk_size
+    packed: list[dict] = []
+    for unit in atomic_units:
+        if not packed:
+            packed.append(dict(unit))
+            continue
+
+        prev = packed[-1]
+        same_section = prev["section"] == unit["section"]
+        neither_table = prev["chunk_type"] != "table" and unit["chunk_type"] != "table"
+        combined_len = len(prev["text"]) + 2 + len(unit["text"])
+
+        if same_section and neither_table and combined_len <= chunk_size:
+            prev["text"] = f"{prev['text']}\n\n{unit['text']}"
+            prev["char_end"] = unit["char_end"]
+            continue
+
+        # Merge tiny trailing fragment into previous chunk if it still fits within chunk_size
+        min_fragment = min(60, max(20, chunk_size // 6))
+        if (
+            len(unit["text"]) < min_fragment
+            and neither_table
+            and combined_len <= chunk_size
+        ):
+            prev["text"] = f"{prev['text']}\n\n{unit['text']}"
+            prev["char_end"] = unit["char_end"]
+            if not prev["section"] and unit["section"]:
+                prev["section"] = unit["section"]
+            continue
+
+        packed.append(dict(unit))
+
+    # Apply word-aligned boundary overlap across consecutive prose chunks within the same section
+    if chunk_overlap > 0 and len(packed) > 1:
+        overlapped: list[dict] = [packed[0]]
+        for idx in range(1, len(packed)):
+            prev_text = packed[idx - 1]["text"]
+            cur = dict(packed[idx])
+            if (
+                cur["chunk_type"] != "table"
+                and packed[idx - 1]["chunk_type"] != "table"
+                and cur["section"] == packed[idx - 1]["section"]
+                and len(prev_text) > chunk_overlap
+            ):
+                tail = prev_text[-chunk_overlap:].lstrip()
+                ws = tail.find(" ")
+                if ws > 0:
+                    tail = tail[ws + 1:].strip()
+                if tail and not cur["text"].startswith(tail) and len(tail) + 1 + len(cur["text"]) <= chunk_size:
+                    cur["text"] = f"{tail}\n{cur['text']}"
+            overlapped.append(cur)
+        packed = overlapped
 
     chunks: list[dict] = []
-    step = chunk_size - chunk_overlap
-    start = 0
-    chunk_index = 0
-
-    while start < len(text):
-        end = start + chunk_size
-
-        # Try to break at a sentence boundary (., !, ?) within the last 20%
-        if end < len(text):
-            search_start = end - int(chunk_size * 0.2)
-            best_break = -1
-            for i in range(end, max(search_start, start), -1):
-                if i < len(text) and text[i - 1] in ".!?\n":
-                    best_break = i
-                    break
-            if best_break > start:
-                end = best_break
-
-        chunk_text_content = text[start:end].strip()
-
-        if chunk_text_content:
-            chunk_id = _generate_chunk_id(document_id, chunk_index, page_number)
-            chunks.append({
-                "chunk_id": chunk_id,
-                "document_id": document_id,
-                "source_name": source_name,
-                "page_number": page_number,
-                "text": chunk_text_content,
-                "metadata": {
-                    "chunk_index": chunk_index,
-                    "char_start": start,
-                    "char_end": start + len(chunk_text_content),
-                    "chunk_size": chunk_size,
-                    "chunk_overlap": chunk_overlap,
-                },
-            })
-            chunk_index += 1
-
-        start += step
-        # Avoid infinite loop for tiny texts
-        if step <= 0:
-            break
+    for chunk_index, item in enumerate(packed):
+        chunk_text_content = item["text"].strip()
+        if not chunk_text_content:
+            continue
+        chunk_id = _generate_chunk_id(doc_id, chunk_index, page_number)
+        chunks.append({
+            "chunk_id": chunk_id,
+            "document_id": doc_id,
+            "source_name": source_name,
+            "page_number": page_number,
+            "section": item.get("section"),
+            "text": chunk_text_content,
+            "metadata": {
+                "chunk_index": chunk_index,
+                "char_start": item["char_start"],
+                "char_end": item["char_end"],
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+                "section": item.get("section"),
+                "chunk_type": item.get("chunk_type", "prose"),
+                "chunking_strategy": "structure_aware",
+            },
+        })
 
     logger.debug(
-        "Created %d chunk(s) from %s (page %s), chunk_size=%d, overlap=%d",
+        "Created %d structure-aware chunk(s) from %s (page %s), chunk_size=%d, overlap=%d",
         len(chunks), source_name, page_number, chunk_size, chunk_overlap,
     )
     return chunks
@@ -121,19 +463,13 @@ def chunk_pages(
     pages: list[dict],
     chunk_size: int = 512,
     chunk_overlap: int = 50,
+    strategy: str = "structure_aware",
 ) -> list[dict]:
     """
     Chunk a list of page dicts (from document loaders/cleaning).
 
-    Each page is chunked independently, preserving per-page metadata.
-
-    Args:
-        pages: List of page dicts with keys: text, source_name, page_number.
-        chunk_size: Target characters per chunk.
-        chunk_overlap: Overlap between consecutive chunks.
-
-    Returns:
-        Combined list of chunk dicts across all pages.
+    Each page is chunked independently while preserving document_id, source_name,
+    page_number, section, and character offsets.
     """
     all_chunks: list[dict] = []
 
@@ -141,6 +477,8 @@ def chunk_pages(
         source_name = page.get("source_name", "unknown")
         page_number = page.get("page_number")
         text = page.get("text", "")
+        document_id = page.get("document_id")
+        section = page.get("section")
 
         page_chunks = chunk_text(
             text=text,
@@ -148,11 +486,14 @@ def chunk_pages(
             chunk_overlap=chunk_overlap,
             source_name=source_name,
             page_number=page_number,
+            document_id=document_id,
+            section=section,
+            strategy=strategy,
         )
         all_chunks.extend(page_chunks)
 
     logger.info(
-        "Chunked %d page(s) into %d chunk(s) (size=%d, overlap=%d)",
-        len(pages), len(all_chunks), chunk_size, chunk_overlap,
+        "Chunked %d page(s) into %d chunk(s) (size=%d, overlap=%d, strategy=%s)",
+        len(pages), len(all_chunks), chunk_size, chunk_overlap, strategy,
     )
     return all_chunks

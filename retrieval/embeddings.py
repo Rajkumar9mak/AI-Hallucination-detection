@@ -16,8 +16,10 @@ logger = logging.getLogger(__name__)
 
 # Module-level cache for the loaded model
 _model = None
+_model_requested = None
 _model_name = None
 _use_fallback = False
+_load_error: Optional[str] = None
 
 
 class _FallbackEmbedder:
@@ -62,29 +64,58 @@ class _FallbackEmbedder:
         return arr[0] if single else arr
 
 
+def _model_dimension(model) -> int:
+    """Return model embedding dimension cleanly across sentence-transformers versions."""
+    if hasattr(model, "get_embedding_dimension"):
+        return int(model.get_embedding_dimension())
+    return int(model.get_sentence_embedding_dimension())
+
+
 def _get_model(model_name: str = "all-MiniLM-L6-v2", device: str = "cpu"):
     """Load and cache the Sentence Transformer model (or fallback)."""
-    global _model, _model_name, _use_fallback
-    if _model is None or _model_name != model_name:
+    global _model, _model_requested, _model_name, _use_fallback, _load_error
+    if _model is None or _model_requested != model_name:
+        _model_requested = model_name
         try:
             from sentence_transformers import SentenceTransformer
             logger.info("Loading embedding model: %s (device=%s)", model_name, device)
-            _model = SentenceTransformer(model_name, device=device)
+            try:
+                # Prefer local cache first to avoid Hub network checks when cached
+                _model = SentenceTransformer(model_name, device=device, local_files_only=True)
+            except Exception:
+                _model = SentenceTransformer(model_name, device=device)
             _model_name = model_name
             _use_fallback = False
-            logger.info("Embedding model loaded. Dimension: %d", _model.get_sentence_embedding_dimension())
-        except ImportError:
-            logger.info("sentence-transformers not installed; using fallback deterministic embedder.")
+            _load_error = None
+            logger.info("Embedding model loaded. Dimension: %d", _model_dimension(_model))
+        except Exception as e:
+            _load_error = f"{type(e).__name__}: {e}"
+            logger.warning(
+                "SentenceTransformer '%s' unavailable (%s); using fallback deterministic hash embedder.",
+                model_name,
+                _load_error,
+            )
             _model = _FallbackEmbedder(dim=384)
             _model_name = "fallback-hash-384"
             _use_fallback = True
     return _model
 
 
+def get_embedding_status() -> dict:
+    """Return status metadata for the currently active embedding model."""
+    return {
+        "requested_model": _model_requested,
+        "actual_model": _model_name,
+        "is_fallback": _use_fallback,
+        "load_error": _load_error,
+        "dimension": _model_dimension(_model) if _model is not None else None,
+    }
+
+
 def get_embedding_dimension(model_name: str = "all-MiniLM-L6-v2", device: str = "cpu") -> int:
     """Return the embedding dimension for the configured model."""
     model = _get_model(model_name, device)
-    return model.get_sentence_embedding_dimension()
+    return _model_dimension(model)
 
 
 def embed_texts(

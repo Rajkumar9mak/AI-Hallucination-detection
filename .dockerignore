@@ -1,0 +1,20 @@
+# Exclude secrets, local datasets, logs, caches, and IDE state from Docker images
+.git/
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.vscode/
+.env
+*.log
+logs/
+models/
+data/documents/
+data/indexes/
+data/datasets/
+data/conversations.db
+data/conversations.db-*
+data/results/

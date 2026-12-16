@@ -82,3 +82,46 @@ def test_compare_before_after():
     assert comp["final_grounding_rate"] == 1.0
     assert comp["grounding_improvement"] > 0
     assert comp["contradiction_reduction"] > 0
+    assert comp["outcome"] == "improved"
+
+    # Unchanged when abstained or same verdicts
+    comp_same = compare_before_after(initial, initial)
+    assert comp_same["outcome"] == "unchanged"
+
+    # Regressed when grounding drops
+    comp_regressed = compare_before_after(final, initial)
+    assert comp_regressed["outcome"] == "regressed"
+
+    # Error state blocks claiming improvement
+    comp_err = compare_before_after(initial, final, final_status="error")
+    assert comp_err["outcome"] == "verification_error"
+    assert comp_err["verification_incomplete"] is True
+
+
+def test_experiment_tracker_records_metadata(tmp_path):
+    from evaluation.experiment_tracker import ExperimentTracker
+
+    tracker = ExperimentTracker(results_dir=tmp_path)
+    exp_id = tracker.create_experiment(
+        retrieval_method="hybrid",
+        top_k=5,
+        chunk_size=256,
+        chunk_overlap=32,
+        embedding_model="all-MiniLM-L6-v2",
+        verifier_model="cross-encoder/nli-deberta-v3-base",
+        correction_strategy="hybrid",
+        llm_model="gemini-2.0-flash",
+        dataset_name="FEVER",
+        dataset_version="sha256:abc123",
+        corpus_hash="hash999",
+        entailment_threshold=0.7,
+        contradiction_threshold=0.7,
+        allow_nli_fallback=False,
+    )
+    tracker.complete_experiment(exp_id)
+    rec = tracker.get_experiment(exp_id)
+    assert rec["config"]["dataset_name"] == "FEVER"
+    assert rec["config"]["dataset_version"] == "sha256:abc123"
+    assert rec["config"]["chunk_size"] == 256
+    assert rec["config"]["entailment_threshold"] == 0.7
+    assert rec["config"]["allow_nli_fallback"] is False

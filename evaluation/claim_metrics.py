@@ -38,11 +38,13 @@ def insufficient_rate(verdicts: list[dict]) -> float:
 
 
 def verdict_distribution(verdicts: list[dict]) -> dict:
-    """Count of each verdict type."""
+    """Count of each operational verdict type (including 5-level verdicts when present)."""
     dist = {
         Verdict.SUPPORTED: 0,
         Verdict.CONTRADICTED: 0,
         Verdict.INSUFFICIENT: 0,
+        Verdict.PARTIALLY_SUPPORTED: 0,
+        Verdict.NOT_VERIFIABLE: 0,
     }
     for v in verdicts:
         label = v.get("verdict", Verdict.INSUFFICIENT)
@@ -125,27 +127,76 @@ def macro_f1(
 def compare_before_after(
     initial_verdicts: list[dict],
     final_verdicts: list[dict],
+    initial_status: str = "verified",
+    final_status: str = "verified",
+    abstained: bool = False,
 ) -> dict:
     """
-    Compare initial and final verification results.
+    Compare initial and final verification results honestly.
 
-    Returns:
-        Dict with initial/final distributions and deltas.
+    Determines whether grounding genuinely improved, stayed the same,
+    regressed, abstained, or could not be confirmed due to verifier errors.
     """
     initial_dist = verdict_distribution(initial_verdicts)
     final_dist = verdict_distribution(final_verdicts)
 
+    init_gr = grounding_rate(initial_verdicts)
+    final_gr = grounding_rate(final_verdicts)
+    init_cr = contradiction_rate(initial_verdicts)
+    final_cr = contradiction_rate(final_verdicts)
+    init_ir = insufficient_rate(initial_verdicts)
+    final_ir = insufficient_rate(final_verdicts)
+
+    init_err = sum(1 for v in initial_verdicts if v.get("unverified") or v.get("verification_status") == "error")
+    final_err = sum(1 for v in final_verdicts if v.get("unverified") or v.get("verification_status") == "error")
+    verification_incomplete = (
+        initial_status == "error"
+        or final_status == "error"
+        or init_err > 0
+        or final_err > 0
+    )
+
+    if verification_incomplete:
+        outcome = "verification_error"
+        outcome_reason = "Final verification encountered verifier errors; cannot confirm correction outcome."
+    elif abstained and len(final_verdicts) == 0:
+        outcome = "abstained"
+        outcome_reason = "Corrected output abstained from unverified factual claims."
+    elif final_dist[Verdict.CONTRADICTED] > initial_dist[Verdict.CONTRADICTED] or (
+        len(final_verdicts) > 0 and final_gr < init_gr
+    ):
+        outcome = "regressed"
+        outcome_reason = "Final verification showed lower grounding or more contradicted claims than initial output."
+    elif (
+        final_dist[Verdict.CONTRADICTED] < initial_dist[Verdict.CONTRADICTED]
+        or final_gr > init_gr
+        or (final_dist[Verdict.INSUFFICIENT] < initial_dist[Verdict.INSUFFICIENT] and final_dist[Verdict.SUPPORTED] >= initial_dist[Verdict.SUPPORTED])
+    ):
+        outcome = "improved"
+        outcome_reason = "Final verification confirmed higher grounding or fewer problematic claims."
+    elif len(final_verdicts) == 0:
+        outcome = "no_factual_claims"
+        outcome_reason = "No verifiable factual claims were present in the corrected output."
+    else:
+        outcome = "unchanged"
+        outcome_reason = "Final verification showed no improvement in claim verdicts."
+
     return {
         "initial": initial_dist,
         "final": final_dist,
-        "initial_grounding_rate": grounding_rate(initial_verdicts),
-        "final_grounding_rate": grounding_rate(final_verdicts),
-        "grounding_improvement": round(
-            grounding_rate(final_verdicts) - grounding_rate(initial_verdicts), 4
-        ),
-        "initial_contradiction_rate": contradiction_rate(initial_verdicts),
-        "final_contradiction_rate": contradiction_rate(final_verdicts),
-        "contradiction_reduction": round(
-            contradiction_rate(initial_verdicts) - contradiction_rate(final_verdicts), 4
-        ),
+        "initial_grounding_rate": init_gr,
+        "final_grounding_rate": final_gr,
+        "grounding_improvement": round(final_gr - init_gr, 4),
+        "initial_contradiction_rate": init_cr,
+        "final_contradiction_rate": final_cr,
+        "contradiction_reduction": round(init_cr - final_cr, 4),
+        "initial_insufficient_rate": init_ir,
+        "final_insufficient_rate": final_ir,
+        "insufficient_delta": round(final_ir - init_ir, 4),
+        "initial_error_count": init_err,
+        "final_error_count": final_err,
+        "verification_incomplete": verification_incomplete,
+        "abstained": abstained,
+        "outcome": outcome,
+        "outcome_reason": outcome_reason,
     }

@@ -72,3 +72,129 @@ def test_create_claim_verdict():
     assert result["confidence"] == 0.95
     assert len(result["evidence"]) == 1
     assert result["evidence"][0]["source_name"] == "python_history.pdf"
+
+
+def test_claim_span_preservation():
+    from verification.claim_extractor import extract_claims
+
+    answer = "Python was created in 1991. It supports dynamic typing."
+    res = extract_claims(answer, method="rule_based")
+    assert len(res["claims"]) == 2
+    for c in res["claims"]:
+        assert isinstance(c["span_start"], int)
+        assert isinstance(c["span_end"], int)
+        assert c["span_start"] < c["span_end"]
+        assert c["matched_text"] == answer[c["span_start"]:c["span_end"]]
+
+
+def test_verifier_failure_marks_unverified_never_supported(monkeypatch):
+    from verification import nli_verifier
+    from verification.verdict_mapper import verify_all_claims
+
+    nli_verifier.reset_nli_cache()
+    # Force CrossEncoder import/load failure via unresolvable model with allow_fallback=False
+    claims = [{"claim_id": "c1", "claim_text": "Python was created in 1991."}]
+    evidence = [{"chunk_id": "chk_1", "source_name": "doc.txt", "page_number": 1, "text": "Python was created in 1991."}]
+
+    # Simulate failure even if sentence_transformers were installed
+    monkeypatch.setattr(
+        nli_verifier,
+        "_get_nli_model",
+        lambda model_name="cross-encoder/nli-deberta-v3-base", device="cpu", allow_fallback=False: (
+            None, "nli_load_error", False, "RuntimeError: simulated model load failure"
+        ),
+    )
+
+    res = verify_all_claims(claims=claims, evidence_chunks=evidence, allow_fallback=False)
+    assert res["verification_status"] == "error"
+    assert res["verifier_used"] == "nli_load_error"
+    assert res["verdicts"][0]["verdict"] == Verdict.INSUFFICIENT
+    assert res["verdicts"][0]["verdict"] != Verdict.SUPPORTED
+    assert res["verdicts"][0]["unverified"] is True
+    assert "simulated model load failure" in res["verdicts"][0]["error"]
+    assert res["overall_assessment"]["label"] == "Verification Incomplete (Error)"
+
+
+def test_verifier_inference_exception_marks_error(monkeypatch):
+    from verification import nli_verifier
+    from verification.verdict_mapper import verify_all_claims
+
+    class _ExplodingModel:
+        def predict(self, pairs):
+            raise RuntimeError("CUDA OOM")
+
+    monkeypatch.setattr(
+        nli_verifier,
+        "_get_nli_model",
+        lambda model_name="cross-encoder/nli-deberta-v3-base", device="cpu", allow_fallback=False: (
+            _ExplodingModel(), "mock-nli", False, None
+        ),
+    )
+
+    res = verify_all_claims(
+        claims=[{"claim_id": "c1", "claim_text": "Test claim."}],
+        evidence_chunks=[{"chunk_id": "chk_1", "source_name": "doc.txt", "page_number": 1, "text": "Test claim."}],
+    )
+    assert res["verification_status"] == "error"
+    assert res["verdicts"][0]["unverified"] is True
+    assert res["verdicts"][0]["verdict"] == Verdict.INSUFFICIENT
+    assert "CUDA OOM" in res["verdicts"][0]["error"]
+
+
+def test_explicit_fallback_does_not_masquerade_as_nli(monkeypatch):
+    import sys
+    import types
+    from verification import nli_verifier
+    from verification.verdict_mapper import verify_all_claims
+
+    def _fail_load(*args, **kwargs):
+        raise RuntimeError("NLI model download disabled in unit test")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        types.SimpleNamespace(CrossEncoder=_fail_load),
+    )
+    nli_verifier.reset_nli_cache()
+    res = verify_all_claims(
+        claims=[{"claim_id": "c1", "claim_text": "Python was created in 1991."}],
+        evidence_chunks=[{"chunk_id": "chk_1", "source_name": "doc.txt", "page_number": 1, "text": "Python was created in 1991."}],
+        nli_model_name="cross-encoder/nli-deberta-v3-base",
+        allow_fallback=True,
+    )
+    assert res["is_fallback"] is True
+    assert res["verifier_requested"] == "cross-encoder/nli-deberta-v3-base"
+    assert res["verifier_used"] == "heuristic-nli-fallback"
+    assert res["verdicts"][0]["verifier"] == "heuristic-nli-fallback"
+    assert res["verdicts"][0]["confidence"] is None
+
+
+def test_overall_aggregation_rules():
+    from verification.verdict_mapper import compute_overall_verification_status
+
+    mixed_contra = [
+        {"verdict": Verdict.SUPPORTED, "unverified": False, "is_fallback": False},
+        {"verdict": Verdict.CONTRADICTED, "unverified": False, "is_fallback": False},
+    ]
+    assert compute_overall_verification_status(mixed_contra)["label"] == "Contains Contradicted Claims"
+
+    mixed_insuf = [
+        {"verdict": Verdict.SUPPORTED, "unverified": False, "is_fallback": False},
+        {"verdict": Verdict.INSUFFICIENT, "unverified": False, "is_fallback": False},
+    ]
+    assert compute_overall_verification_status(mixed_insuf)["label"] == "Partially Supported (Mixed)"
+
+    all_insuf = [
+        {"verdict": Verdict.INSUFFICIENT, "unverified": False, "is_fallback": False},
+    ]
+    res_insuf = compute_overall_verification_status(all_insuf)
+    assert res_insuf["label"] == "Insufficient Evidence"
+    assert "does not mean false" in res_insuf["detail"].lower()
+
+    all_supp_fb = [
+        {"verdict": Verdict.SUPPORTED, "unverified": False, "is_fallback": True},
+    ]
+    assert "Heuristic Fallback" in compute_overall_verification_status(all_supp_fb)["label"]
+
+    abstained = compute_overall_verification_status([], abstained=True)
+    assert "Abstained" in abstained["label"]

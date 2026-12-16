@@ -5,12 +5,59 @@ Provides utilities to load and format benchmark datasets
 for verifier evaluation and end-to-end experiments.
 """
 
+import hashlib
 import json
 import logging
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+FEVER_LABEL_MAP = {
+    "SUPPORTS": "Supported",
+    "REFUTES": "Contradicted",
+    "NOT ENOUGH INFO": "Insufficient Evidence",
+}
+
+
+def get_dataset_metadata(
+    dataset_name: str,
+    data_path: Optional[Path] = None,
+    label_mapping: Optional[dict] = None,
+) -> dict:
+    """Return version (SHA-256 prefix) and existence metadata for a dataset path."""
+    if data_path is None:
+        return {
+            "dataset_name": dataset_name,
+            "dataset_path": "in_memory",
+            "dataset_version": "in_memory",
+            "exists": True,
+            "label_mapping": label_mapping or {},
+        }
+
+    p = Path(data_path)
+    if not p.exists():
+        return {
+            "dataset_name": dataset_name,
+            "dataset_path": str(p),
+            "dataset_version": None,
+            "exists": False,
+            "label_mapping": label_mapping or {},
+        }
+
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+
+    return {
+        "dataset_name": dataset_name,
+        "dataset_path": str(p),
+        "dataset_version": f"sha256:{h.hexdigest()[:12]}",
+        "exists": True,
+        "label_mapping": label_mapping or {},
+    }
 
 
 def load_fever_subset(

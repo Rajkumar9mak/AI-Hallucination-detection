@@ -1,0 +1,19 @@
+services:
+  claimguard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: claimguard-ai
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      - EMBEDDING_DEVICE=cpu
+      - NLI_DEVICE=cpu
+      - INTERNAL_SIGNAL_DEVICE=cpu
+      - RETRIEVAL_METHOD=dense
+      - ENABLE_EXPERIMENTAL_ML=false
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

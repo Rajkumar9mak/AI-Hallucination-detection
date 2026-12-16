@@ -4,7 +4,7 @@ import pytest
 from pathlib import Path
 from ingestion.cleaning import clean_text, clean_pages
 from ingestion.chunking import chunk_text, chunk_pages, _generate_chunk_id, _generate_document_id
-from ingestion.loaders import load_text, load_document, _LOADERS
+from ingestion.loaders import load_text, load_document, load_directory_with_report, _LOADERS
 
 
 def test_clean_text():
@@ -86,3 +86,25 @@ def test_load_text_file(tmp_path: Path):
     assert pages[0]["text"] == "Hello from temporary text file."
     assert pages[0]["page_number"] == 1
     assert pages[0]["source_name"] == "sample.txt"
+
+
+def test_load_directory_with_report_surfaces_errors(tmp_path: Path):
+    good = tmp_path / "good.txt"
+    good.write_text("Valid content for indexing.", encoding="utf-8")
+
+    empty_txt = tmp_path / "empty.txt"
+    empty_txt.write_text("   ", encoding="utf-8")
+
+    corrupt_pdf = tmp_path / "broken.pdf"
+    corrupt_pdf.write_bytes(b"not a real pdf header")
+
+    unsupported = tmp_path / "archive.zip"
+    unsupported.write_bytes(b"PK\x03\x04dummy")
+
+    report = load_directory_with_report(tmp_path)
+    assert "good.txt" in report["files_loaded"]
+    assert len(report["pages"]) == 1
+    error_files = {e["file"] for e in report["file_errors"]}
+    assert "empty.txt" in error_files
+    assert "broken.pdf" in error_files
+    assert any("archive.zip" in w for w in report["warnings"])

@@ -49,10 +49,16 @@ class ExperimentTracker:
         verifier_model: str = "",
         correction_strategy: str = "",
         llm_model: str = "",
+        dataset_name: str = "",
+        dataset_version: str = "",
+        corpus_hash: str = "",
+        entailment_threshold: Optional[float] = None,
+        contradiction_threshold: Optional[float] = None,
+        allow_nli_fallback: Optional[bool] = None,
         notes: str = "",
     ) -> str:
         """
-        Create a new experiment record.
+        Create a new experiment record with full reproducibility metadata.
 
         Returns:
             The experiment ID.
@@ -71,6 +77,12 @@ class ExperimentTracker:
                 "verifier_model": verifier_model,
                 "correction_strategy": correction_strategy,
                 "llm_model": llm_model,
+                "dataset_name": dataset_name,
+                "dataset_version": dataset_version,
+                "corpus_hash": corpus_hash,
+                "entailment_threshold": entailment_threshold,
+                "contradiction_threshold": contradiction_threshold,
+                "allow_nli_fallback": allow_nli_fallback,
             },
             "metrics": {},
             "latency_ms": None,

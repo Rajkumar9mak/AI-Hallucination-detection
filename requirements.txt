@@ -1,32 +1,40 @@
 # ── Core ───────────────────────────────────────────────
 python-dotenv>=1.0.0
 streamlit>=1.40.0
+protobuf>=6.33.5,<7.0.0
+
+# ── Backend API & Schemas ──────────────────────────────
+fastapi>=0.115.0
+uvicorn>=0.32.0
+pydantic>=2.10.0
 
 # ── Document Processing ───────────────────────────────
-PyPDF2>=3.0.0
-python-docx>=1.0.0
+pypdf>=5.0.0
+pymupdf>=1.25.0
+python-docx>=1.1.0
 
 # ── Retrieval ─────────────────────────────────────────
-faiss-cpu>=1.8.0
-sentence-transformers>=3.0.0
+faiss-cpu>=1.10.0
+sentence-transformers>=5.0.0
 rank-bm25>=0.2.2
 
-# ── LLM ───────────────────────────────────────────────
-google-generativeai>=0.8.0
+# ── LLM (Google Gemini) ───────────────────────────────
+google-genai>=1.0.0
 
-# ── Verification (NLI) ────────────────────────────────
-transformers>=4.40.0
-torch>=2.0.0
+# ── Verification & ML (CPU-compatible) ────────────────
+transformers>=5.0.0
+torch>=2.2.0
+scikit-learn>=1.5.0
 
-# ── Evaluation ────────────────────────────────────────
-ragas>=0.2.0
-datasets>=3.0.0
-
-# ── Data & Utilities ─────────────────────────────────
+# ── Data & Utilities ──────────────────────────────────
 numpy>=1.26.0
 pandas>=2.1.0
 plotly>=5.18.0
-scikit-learn>=1.4.0
+scipy>=1.12.0
 
 # ── Testing ───────────────────────────────────────────
 pytest>=8.0.0
+
+# ── Optional Evaluation Extras ────────────────────────
+# ragas>=0.2.0
+# datasets>=3.0.0

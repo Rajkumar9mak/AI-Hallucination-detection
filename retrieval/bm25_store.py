@@ -16,21 +16,20 @@ from collections import Counter
 logger = logging.getLogger(__name__)
 
 
+# Generic domain-neutral English abbreviation normalization for lexical matching
 _ABBREVIATIONS: dict[str, list[str]] = {
     "no": ["number", "num"],
     "num": ["number", "no"],
     "number": ["no", "num"],
-    "pnr": ["ticket", "booking"],
-    "timing": ["time", "departure", "arrival", "schedule"],
-    "time": ["timing", "departure", "arrival"],
-    "date": ["dt", "schedule"],
-    "dt": ["date"],
-    "fare": ["amount", "cost", "total", "price"],
-    "cost": ["fare", "amount", "price"],
-    "price": ["fare", "amount", "cost"],
-    "stn": ["station"],
-    "exp": ["express"],
-    "exam": ["examination", "test"],
+    "id": ["identifier"],
+    "fig": ["figure"],
+    "eq": ["equation"],
+    "sec": ["section"],
+    "doc": ["document"],
+    "info": ["information"],
+    "vs": ["versus"],
+    "min": ["minimum"],
+    "max": ["maximum"],
 }
 
 
@@ -107,10 +106,10 @@ class _BuiltinBM25Okapi:
 def _get_bm25_class():
     try:
         from rank_bm25 import BM25Okapi
-        return BM25Okapi
+        return BM25Okapi, "rank_bm25"
     except ImportError:
         logger.info("rank-bm25 not installed; using built-in exact BM25Okapi fallback.")
-        return _BuiltinBM25Okapi
+        return _BuiltinBM25Okapi, "builtin_bm25_fallback"
 
 
 class BM25Store:
@@ -120,6 +119,7 @@ class BM25Store:
         self._bm25 = None
         self._chunks: list[dict] = []
         self._tokenized_corpus: list[list[str]] = []
+        self._backend: str = "uninitialized"
 
     # ------------------------------------------------------------------
     # Building
@@ -137,10 +137,10 @@ class BM25Store:
 
         self._chunks = list(chunks)
         self._tokenized_corpus = [_tokenize(c["text"]) for c in self._chunks]
-        bm25_cls = _get_bm25_class()
+        bm25_cls, self._backend = _get_bm25_class()
         self._bm25 = bm25_cls(self._tokenized_corpus)
 
-        logger.info("BM25 index built with %d documents", len(self._chunks))
+        logger.info("BM25 index built (%s) with %d documents", self._backend, len(self._chunks))
 
     # ------------------------------------------------------------------
     # Searching
@@ -179,6 +179,21 @@ class BM25Store:
             chunk["score"] = float(scores[idx])
             results.append(chunk)
 
+        # Guard against small-corpus BM25 IDF degeneracy (e.g., N <= 2 where df=1 gives IDF <= 0)
+        if not results:
+            unique_q = set(query_tokens)
+            overlap_scored = []
+            for idx, doc_tokens in enumerate(self._tokenized_corpus):
+                hits = sum(doc_tokens.count(t) for t in unique_q)
+                if hits > 0:
+                    denom = max(len(doc_tokens), 1)
+                    overlap_scored.append((idx, float(hits) / denom))
+            overlap_scored.sort(key=lambda item: item[1], reverse=True)
+            for idx, score_val in overlap_scored[:top_k]:
+                chunk = dict(self._chunks[idx])
+                chunk["score"] = score_val
+                results.append(chunk)
+
         return results
 
     # ------------------------------------------------------------------
@@ -212,10 +227,10 @@ class BM25Store:
 
         self._chunks = data["chunks"]
         self._tokenized_corpus = data["tokenized_corpus"]
-        bm25_cls = _get_bm25_class()
+        bm25_cls, self._backend = _get_bm25_class()
         self._bm25 = bm25_cls(self._tokenized_corpus)
 
-        logger.info("BM25 store loaded: %d documents", len(self._chunks))
+        logger.info("BM25 store loaded (%s): %d documents", self._backend, len(self._chunks))
 
     # ------------------------------------------------------------------
     # Properties
@@ -232,3 +247,7 @@ class BM25Store:
     @property
     def chunks(self) -> list[dict]:
         return list(self._chunks)
+
+    @property
+    def backend(self) -> str:
+        return self._backend

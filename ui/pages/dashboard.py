@@ -14,6 +14,11 @@ def render():
     stats = st.session_state.get("ingestion_stats")
     store = ConversationStore()
 
+    if st.session_state.get("startup_ingestion_error"):
+        st.error(f"Startup document indexing error: {st.session_state['startup_ingestion_error']}")
+    for warn in st.session_state.get("startup_ingestion_warnings", []):
+        st.warning(warn)
+
     # -------------------------------------------------------------------------
     # Hero Banner with 3D Breathing Particle Sphere
     # -------------------------------------------------------------------------
@@ -107,7 +112,7 @@ def render():
 
     with col4:
         last_res = st.session_state.get("last_result")
-        lat_val = f"{last_res.get('pipeline_latency_ms', 0):.0f}ms" if last_res else "< 100ms"
+        lat_val = f"{last_res.get('pipeline_latency_ms', 0):.0f}ms" if last_res else "N/A"
         st.markdown(f"""
         <div class="metric-card">
             <div class="metric-label">Last Query Latency</div>
@@ -195,8 +200,7 @@ def render():
         </div>
         """, unsafe_allow_html=True)
         if st.button("Manage Documents", key="btn_qa_docs", use_container_width=True):
-            st.session_state.current_page = "chat"
-            st.session_state["show_chat_attach"] = True
+            st.session_state.current_page = "document_management"
             st.rerun()
 
     with qa2:
@@ -228,7 +232,7 @@ def render():
         </div>
         """, unsafe_allow_html=True)
         if st.button("View Benchmarks", key="btn_qa_bench", use_container_width=True):
-            st.session_state["scroll_to_benchmarks"] = True
+            st.session_state.current_page = "research_dashboard"
             st.rerun()
 
     st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
@@ -258,55 +262,46 @@ def render():
 def _render_retrieval_benchmark():
     history = st.session_state.get("experiment_history", [])
     if not history:
-        history = [
-            {
-                "query": "what is the reporting timing for exam?",
-                "pipeline_config": {"retrieval_method": "hybrid", "top_k": 5, "correction_strategy": "hybrid"},
-                "verification": {"summary": {"total_claims": 4, "supported": 4, "contradicted": 0, "insufficient": 0, "grounding_rate": 1.0}},
-                "final_verification": {"summary": {"grounding_rate": 1.0}},
-                "pipeline_latency_ms": 56.4,
-            },
-            {
-                "query": "what is the reporting timing for exam?",
-                "pipeline_config": {"retrieval_method": "dense", "top_k": 5, "correction_strategy": "hybrid"},
-                "verification": {"summary": {"total_claims": 4, "supported": 3, "contradicted": 0, "insufficient": 1, "grounding_rate": 0.75}},
-                "final_verification": {"summary": {"grounding_rate": 1.0}},
-                "pipeline_latency_ms": 68.2,
-            },
-            {
-                "query": "what is the reporting timing for exam?",
-                "pipeline_config": {"retrieval_method": "bm25", "top_k": 5, "correction_strategy": "hybrid"},
-                "verification": {"summary": {"total_claims": 4, "supported": 3, "contradicted": 1, "insufficient": 0, "grounding_rate": 0.75}},
-                "final_verification": {"summary": {"grounding_rate": 1.0}},
-                "pipeline_latency_ms": 42.1,
-            },
-        ]
+        st.info(
+            "No live query runs have been recorded in this session yet. "
+            "Ask questions in AI Chat across BM25, Dense, and Hybrid retrieval to compare real runs here."
+        )
+        return
 
     rows = []
     for i, res in enumerate(history):
         cfg = res.get("pipeline_config", {})
-        verif = res.get("verification", {}).get("summary", {})
-        gr = verif.get("grounding_rate", 1.0) * 100
+        init_verif = res.get("verification", {}).get("summary", {})
+        final_verif = (res.get("final_verification") or {}).get("summary", {})
+        comp = res.get("correction_comparison") or {}
+        gr = init_verif.get("grounding_rate", 0.0) * 100
+        f_gr = final_verif.get("grounding_rate", 0.0) * 100 if final_verif else gr
         rows.append({
             "Run #": i + 1,
             "Query": res.get("query", "")[:45] + ("..." if len(res.get("query", "")) > 45 else ""),
             "Method": cfg.get("retrieval_method", "hybrid"),
             "Top-K": cfg.get("top_k", 5),
-            "Claims": verif.get("total_claims", 0),
-            "Supported": verif.get("supported", 0),
-            "Contradicted": verif.get("contradicted", 0),
-            "Insufficient": verif.get("insufficient", 0),
-            "Grounding Rate (%)": round(gr, 1),
-            "Latency (ms)": round(res.get("pipeline_latency_ms", 50), 1),
+            "Chunking": f"{cfg.get('chunk_size', '?')}/{cfg.get('chunk_overlap', '?')}",
+            "Generator": cfg.get("llm_model", "?"),
+            "Verifier": cfg.get("nli_model", "?"),
+            "Claims": init_verif.get("total_claims", 0),
+            "Supported": init_verif.get("supported", 0),
+            "Contradicted": init_verif.get("contradicted", 0),
+            "Insufficient": init_verif.get("insufficient", 0),
+            "Error": init_verif.get("unverified_error", 0),
+            "Init Grounding (%)": round(gr, 1),
+            "Final Grounding (%)": round(f_gr, 1),
+            "Correction Outcome": comp.get("outcome", "n/a"),
+            "Latency (ms)": round(res.get("pipeline_latency_ms", 0), 1),
         })
 
     df = pd.DataFrame(rows)
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.metric("Total Evaluation Runs", len(df))
+        st.metric("Total Recorded Runs", len(df))
     with c2:
-        st.metric("Average Grounding", f"{df['Grounding Rate (%)'].mean():.1f}%")
+        st.metric("Avg Initial Grounding", f"{df['Init Grounding (%)'].mean():.1f}%")
     with c3:
         st.metric("Average Latency", f"{df['Latency (ms)'].mean():.0f} ms")
 
@@ -316,9 +311,9 @@ def _render_retrieval_benchmark():
         fig_gr = px.bar(
             df,
             x="Method",
-            y="Grounding Rate (%)",
+            y="Init Grounding (%)",
             color="Method",
-            title="Grounding Rate by Retrieval Paradigm",
+            title="Initial Grounding Rate by Retrieval Paradigm",
             color_discrete_map={"hybrid": "#FF554D", "dense": "#55C991", "bm25": "#F2B94B"},
             text_auto=".1f",
             template="plotly_dark",
@@ -355,24 +350,56 @@ def _render_retrieval_benchmark():
 
 
 def _render_fever_benchmark():
+    config = get_config()
     st.markdown("""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 18px 20px; margin-bottom: 16px;">
         <div style="font-weight: 700; font-size: 15px; color: #FFFFFF;">🧪 FEVER (Fact Extraction and VERification) Benchmark</div>
         <div style="font-size: 13px; color: #A1A1AA; margin-top: 6px; line-height: 1.5;">
-            FEVER evaluates the NLI verifier on labeled claim-evidence pairs across <b style="color: #55C991;">Supported</b> (SUPPORTS), <b style="color: #F16B6B;">Contradicted</b> (REFUTES), and <b style="color: #F2B94B;">Insufficient Evidence</b> (NOT ENOUGH INFO).
+            Evaluates the claim verifier on labeled claim-evidence pairs across <b style="color: #55C991;">Supported</b> (SUPPORTS), <b style="color: #F16B6B;">Contradicted</b> (REFUTES), and <b style="color: #F2B94B;">Insufficient Evidence</b> (NOT ENOUGH INFO).
         </div>
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("🚀 Run Live FEVER Benchmark (10 Samples)", type="primary", key="btn_fever_mc"):
-        with st.spinner("Running NLI Cross-Encoder verifier on FEVER benchmark..."):
-            st.session_state.fever_results = run_fever_benchmark()
-            st.success("FEVER benchmark completed!")
+    allow_fb_fever = st.checkbox(
+        "Allow heuristic lexical fallback if NLI Cross-Encoder is unavailable (labeled explicitly, not NLI)",
+        value=bool(st.session_state.get("cfg_allow_nli_fallback", config.verification.allow_nli_fallback)),
+        key="fever_allow_fb_chk",
+    )
+
+    if st.button("🚀 Run FEVER Benchmark", type="primary", key="btn_fever_mc"):
+        with st.spinner("Running FEVER verification benchmark..."):
+            st.session_state.fever_results = run_fever_benchmark(
+                nli_model_name=config.verification.nli_model,
+                nli_device=config.verification.device,
+                entailment_threshold=float(st.session_state.get("cfg_entailment_threshold", config.verification.entailment_threshold)),
+                contradiction_threshold=float(st.session_state.get("cfg_contradiction_threshold", config.verification.contradiction_threshold)),
+                allow_fallback=allow_fb_fever,
+            )
 
     fever_res = st.session_state.get("fever_results")
     if not fever_res:
-        fever_res = run_fever_benchmark()
-        st.session_state.fever_results = fever_res
+        st.info("Click 'Run FEVER Benchmark' above to evaluate the verifier against the local FEVER subset.")
+        return
+
+    status = fever_res.get("status", "unknown")
+    if status != "completed":
+        st.error(
+            f"FEVER Benchmark status: `{status}` — {fever_res.get('error', 'Benchmark failed.')} "
+            f"(Requested verifier: `{fever_res.get('verifier_requested')}`, Used: `{fever_res.get('verifier_used')}`)"
+        )
+        return
+
+    if fever_res.get("is_fallback"):
+        st.warning(
+            f"Verifier Notice: `{fever_res.get('verifier_used')}` (Heuristic Fallback) was used instead of "
+            f"`{fever_res.get('verifier_requested')}`. Results do NOT measure NLI cross-encoder accuracy."
+        )
+
+    st.caption(
+        f"Dataset: `{fever_res.get('dataset')}` ({fever_res.get('dataset_version')}) • "
+        f"Samples: {fever_res.get('total_samples')} • Verifier: `{fever_res.get('verifier_used')}` • "
+        f"Thresholds: {fever_res.get('thresholds')} • Timestamp: {fever_res.get('timestamp')}"
+    )
 
     f1, f2, f3, f4 = st.columns(4)
     with f1:
@@ -423,24 +450,72 @@ def _render_fever_benchmark():
 
 
 def _render_ragtruth_benchmark():
+    config = get_config()
     st.markdown("""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 18px 20px; margin-bottom: 16px;">
         <div style="font-weight: 700; font-size: 15px; color: #FFFFFF;">🔍 RAGTruth Benchmark (RAG Hallucination Detection)</div>
         <div style="font-size: 13px; color: #A1A1AA; margin-top: 6px; line-height: 1.5;">
-            RAGTruth is a dedicated corpus for evaluating hallucinations in RAG systems with word-level hallucination span annotations across QA, Summarization, and Data-to-Text tasks.
+            Evaluates claim extraction + verification on RAGTruth responses against <code>source_context</code> while keeping <b>Contradicted</b> and <b>Insufficient Evidence</b> strictly distinct.
         </div>
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("🚀 Run Live RAGTruth Benchmark", type="primary", key="btn_ragtruth_mc"):
+    c_rule, c_fb = st.columns([1.4, 1.6])
+    with c_rule:
+        hallu_rule = st.selectbox(
+            "Response-Level Aggregation Policy",
+            ["contradicted_only", "contradicted_or_insufficient"],
+            index=0,
+            help=(
+                "'contradicted_only': flags hallucination only when a claim conflicts with context. "
+                "'contradicted_or_insufficient': treats non-entailed claims as ungrounded relative to RAGTruth's closed source_context."
+            ),
+            key="ragtruth_rule_select",
+        )
+    with c_fb:
+        allow_fb_rag = st.checkbox(
+            "Allow heuristic fallback if NLI Cross-Encoder is unavailable (NOT NLI)",
+            value=bool(st.session_state.get("cfg_allow_nli_fallback", config.verification.allow_nli_fallback)),
+            key="ragtruth_allow_fb_chk",
+        )
+
+    if st.button("🚀 Run RAGTruth Benchmark", type="primary", key="btn_ragtruth_mc"):
         with st.spinner("Extracting claims and verifying against RAGTruth source context..."):
-            st.session_state.ragtruth_results = run_ragtruth_benchmark()
-            st.success("RAGTruth benchmark completed!")
+            st.session_state.ragtruth_results = run_ragtruth_benchmark(
+                nli_model_name=config.verification.nli_model,
+                nli_device=config.verification.device,
+                entailment_threshold=float(st.session_state.get("cfg_entailment_threshold", config.verification.entailment_threshold)),
+                contradiction_threshold=float(st.session_state.get("cfg_contradiction_threshold", config.verification.contradiction_threshold)),
+                allow_fallback=allow_fb_rag,
+                hallucination_rule=hallu_rule,
+            )
 
     rag_res = st.session_state.get("ragtruth_results")
     if not rag_res:
-        rag_res = run_ragtruth_benchmark()
-        st.session_state.ragtruth_results = rag_res
+        st.info("Click 'Run RAGTruth Benchmark' above to evaluate hallucination detection on the local RAGTruth subset.")
+        return
+
+    status = rag_res.get("status", "unknown")
+    if status != "completed":
+        st.error(
+            f"RAGTruth Benchmark status: `{status}` — {rag_res.get('error', 'Benchmark failed.')} "
+            f"(Requested verifier: `{rag_res.get('verifier_requested')}`, Used: `{rag_res.get('verifier_used')}`)"
+        )
+        return
+
+    if rag_res.get("is_fallback"):
+        st.warning(
+            f"Verifier Notice: `{rag_res.get('verifier_used')}` (Heuristic Fallback) was used instead of "
+            f"`{rag_res.get('verifier_requested')}`. Results do NOT measure NLI cross-encoder detection."
+        )
+
+    st.caption(
+        f"Dataset: `{rag_res.get('dataset')}` ({rag_res.get('dataset_version')}) • "
+        f"Samples: {rag_res.get('total_samples')} • Claims: {rag_res.get('total_claims_evaluated')} • "
+        f"Verifier: `{rag_res.get('verifier_used')}` • Policy: `{rag_res.get('hallucination_rule')}` • "
+        f"Timestamp: {rag_res.get('timestamp')}"
+    )
+    st.info(f"Aggregation Policy Justification: {rag_res.get('aggregation_justification', '')}")
 
     r1, r2, r3, r4 = st.columns(4)
     with r1:
@@ -451,3 +526,27 @@ def _render_ragtruth_benchmark():
         st.metric("Detection Recall", f"{rag_res['detection_recall']*100:.1f}%")
     with r4:
         st.metric("Detection F1 Score", f"{rag_res['detection_f1']*100:.1f}%")
+
+    # Keep Contradicted vs Insufficient Evidence strictly distinct
+    st.markdown("**Claim-Level Verdict Breakdown (Contradicted vs Insufficient Evidence Kept Distinct)**")
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        st.metric("Supported Claims Rate", f"{rag_res.get('aggregate_grounding_rate', 0)*100:.1f}%")
+    with b2:
+        st.metric("Contradicted Claims Rate", f"{rag_res.get('aggregate_contradiction_rate', 0)*100:.1f}%")
+    with b3:
+        st.metric("Insufficient Evidence Rate", f"{rag_res.get('aggregate_insufficient_rate', 0)*100:.1f}%")
+
+    policies = rag_res.get("policy_comparison", {})
+    if policies:
+        st.markdown("**Policy Comparison (Contradicted-Only vs Contradicted-or-Insufficient)**")
+        p_rows = []
+        for pname, pm in policies.items():
+            p_rows.append({
+                "Aggregation Policy": pname,
+                "Accuracy (%)": round(pm["accuracy"] * 100, 1),
+                "Precision (%)": round(pm["precision"] * 100, 1),
+                "Recall (%)": round(pm["recall"] * 100, 1),
+                "F1 (%)": round(pm["f1"] * 100, 1),
+            })
+        st.dataframe(pd.DataFrame(p_rows), use_container_width=True, hide_index=True)

@@ -34,11 +34,10 @@ The UI should prioritize evidence traceability and before/after comparison over 
 ## 4. Claim Card Design
 Each claim card should contain:
 - Claim number/ID.
-- Exact claim text.
-- Verdict badge.
-- Evidence excerpt(s).
-- Source/document name and page number, when available.
-- Optional verifier/model details.
+- Exact claim text and character span (`span_start`–`span_end`) in the answer.
+- Verdict badge (or explicit `Unverified (Verifier Error)` indicator when verification fails).
+- Evidence excerpt(s), chunk ID, source/document name, page number, and retrieval stage (`initial` vs `re_retrieval`).
+- Actual verifier identifier used, fallback warning when applicable, and calibrated score (or `N/A (not calibrated)`).
 - Correction action or reason no correction was possible.
 
 Suggested visual semantics:

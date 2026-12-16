@@ -64,39 +64,35 @@ def regenerate_claim(
         for i, c in enumerate(evidence_chunks)
     )
 
-    if api_key:
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
-            model = genai.GenerativeModel(model_name)
-            prompt = _REGEN_PROMPT.format(
-                claim=claim_text, verdict=verdict, evidence=evidence_text
-            )
-            response = model.generate_content(
-                prompt,
-                generation_config={"temperature": 0.0, "max_output_tokens": 256},
-            )
-            corrected = response.text.strip()
-            return {
-                "corrected_text": corrected,
-                "original_claim": claim_text,
-                "verdict": verdict,
-                "evidence_used": len(evidence_chunks),
-                "action": "regenerated",
-            }
-        except Exception as e:
-            logger.info("LLM regeneration failed (%s); using evidence-constrained fallback.", e)
+    from generation.gemini_client import call_gemini_text
 
-    # Deterministic fallback when LLM is unavailable
-    if verdict == "Contradicted":
-        corrected = f"Available evidence does not substantiate '{claim_text}'."
-    else:
-        corrected = f"Insufficient evidence to confirm '{claim_text}'."
+    prompt = _REGEN_PROMPT.format(
+        claim=claim_text, verdict=verdict, evidence=evidence_text
+    )
+    res = call_gemini_text(
+        prompt=prompt,
+        model_name=model_name,
+        api_key=api_key,
+        temperature=0.0,
+        max_tokens=256,
+    )
+    if res["ok"] and res["text"]:
+        return {
+            "corrected_text": res["text"].strip(),
+            "original_claim": claim_text,
+            "verdict": verdict,
+            "evidence_used": len(evidence_chunks),
+            "action": "regenerated",
+        }
 
+    if res.get("error"):
+        logger.info("LLM claim regeneration unavailable (%s); abstaining without fabricating text.", res["error"])
+
+    # Deterministic fallback when LLM is unavailable: do NOT fabricate replacement claims
     return {
-        "corrected_text": corrected,
+        "corrected_text": None,
         "original_claim": claim_text,
         "verdict": verdict,
         "evidence_used": len(evidence_chunks),
-        "action": "corrected_extractive",
+        "action": "abstained_no_llm",
     }
