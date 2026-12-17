@@ -23,6 +23,8 @@ from ui.conversation_store import ConversationStore
 from ui.styles import clean_html, get_theme_palette
 
 _MODEL_OPTIONS: list[tuple[str, str]] = [
+    ("Llama 3.3 70B (Groq)", "llama-3.3-70b-versatile"),
+    ("Llama 3.1 8B (Groq)", "llama-3.1-8b-instant"),
     ("Gemini 3.8 Flash", "gemini-3.8-flash"),
     ("Extractive Synthesizer", "extractive-evidence-synthesizer"),
 ]
@@ -550,6 +552,7 @@ def _run_chat_query(
     # Sync latest .env / config LLM credentials onto cached session pipeline
     if getattr(pipeline, "config", None) and getattr(pipeline.config, "llm", None):
         pipeline.config.llm.api_key = config.llm.api_key
+        pipeline.config.llm.groq_api_key = getattr(config.llm, "groq_api_key", None)
 
     if "Dense" in method_label:
         retrieval_method = "dense"

@@ -687,12 +687,19 @@ class RAGPipeline:
 
         # 2. Generate answer
         from generation.answer_generator import format_grounded_response, generate_answer
+        from generation.gemini_client import is_groq_model
+
+        active_llm_key = (
+            getattr(self.config.llm, "groq_api_key", None)
+            if is_groq_model(active_llm)
+            else self.config.llm.api_key
+        )
 
         gen_result = generate_answer(
             query=query,
             evidence_chunks=evidence_chunks,
             model_name=active_llm,
-            api_key=self.config.llm.api_key,
+            api_key=active_llm_key,
             temperature=active_temp,
             max_tokens=active_max_tok,
         )
@@ -704,7 +711,7 @@ class RAGPipeline:
             answer=gen_result["answer"],
             method="llm",
             model_name=active_llm,
-            api_key=self.config.llm.api_key,
+            api_key=active_llm_key,
         )
 
         # 4. Verify claims
@@ -729,7 +736,7 @@ class RAGPipeline:
             enable_semantic_consistency=self.config.verification.enable_semantic_consistency,
             use_llm_verifier=self.config.verification.use_llm_verifier,
             llm_model_name=active_llm,
-            api_key=self.config.llm.api_key,
+            api_key=active_llm_key,
             enable_five_level=True,
             unsupported_includes_insufficient=unsupported_includes_insufficient,
         )
@@ -759,7 +766,7 @@ class RAGPipeline:
 
                     llm_config = {
                         "model_name": active_llm,
-                        "api_key": self.config.llm.api_key,
+                        "api_key": active_llm_key,
                         "temperature": active_temp,
                         "max_tokens": active_max_tok,
                         "retrieval_method": method,
@@ -788,7 +795,7 @@ class RAGPipeline:
                         answer=corrected_answer,
                         method="llm",
                         model_name=active_llm,
-                        api_key=self.config.llm.api_key,
+                        api_key=active_llm_key,
                     )
 
                     is_abstained = bool(
@@ -814,7 +821,7 @@ class RAGPipeline:
                         enable_semantic_consistency=self.config.verification.enable_semantic_consistency,
                         use_llm_verifier=self.config.verification.use_llm_verifier,
                         llm_model_name=active_llm,
-                        api_key=self.config.llm.api_key,
+                        api_key=active_llm_key,
                         enable_five_level=True,
                     )
                     final_verification["claims"] = final_claims["claims"]

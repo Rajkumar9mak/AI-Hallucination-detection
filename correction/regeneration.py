@@ -64,12 +64,12 @@ def regenerate_claim(
         for i, c in enumerate(evidence_chunks)
     )
 
-    from generation.gemini_client import call_gemini_text
+    from generation.gemini_client import call_llm_text
 
     prompt = _REGEN_PROMPT.format(
         claim=claim_text, verdict=verdict, evidence=evidence_text
     )
-    res = call_gemini_text(
+    res = call_llm_text(
         prompt=prompt,
         model_name=model_name,
         api_key=api_key,

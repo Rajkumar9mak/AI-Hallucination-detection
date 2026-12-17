@@ -134,10 +134,10 @@ def extract_claims_with_llm(
     if not answer or not answer.strip():
         return [], "rule_based_fallback", None
 
-    from generation.gemini_client import call_gemini_text
+    from generation.gemini_client import call_llm_text
 
     prompt = _CLAIM_EXTRACTION_PROMPT.format(answer=answer)
-    res = call_gemini_text(
+    res = call_llm_text(
         prompt=prompt,
         model_name=model_name,
         api_key=api_key,

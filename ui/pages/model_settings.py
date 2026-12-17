@@ -53,19 +53,25 @@ def render_model_settings() -> None:
         "🩺 System Health",
     ])
 
-    # 1. Gemini Settings (NEVER display raw API key)
+    # 1. LLM Provider Settings — Gemini & Groq (NEVER display raw API keys)
     with tab_gem:
-        has_key = is_valid_api_key(config.llm.api_key)
+        has_gem_key = is_valid_api_key(config.llm.api_key) and not str(config.llm.api_key or "").strip().startswith("gsk_")
+        has_groq_key = is_valid_api_key(getattr(config.llm, "groq_api_key", None))
         c1, c2 = st.columns(2)
         with c1:
-            st.metric("API Key Configuration", "Configured" if has_key else "Not Set")
+            st.metric("Groq Key (GROQ_API_KEY)", "Configured" if has_groq_key else "Not Set")
         with c2:
-            st.metric("Connection / SDK Status", "Ready (GOOGLE_API_KEY present)" if has_key else "Fallback Mode Only")
+            st.metric("Gemini Key (GOOGLE_API_KEY)", "Configured" if has_gem_key else "Not Set")
 
-        if not has_key:
-            st.warning("`GOOGLE_API_KEY` is missing or placeholder in environment variables. Queries default cleanly to the extractive synthesizer.")
+        if not has_groq_key and not has_gem_key:
+            st.warning("Neither `GROQ_API_KEY` nor `GOOGLE_API_KEY` is configured. Queries default cleanly to the extractive synthesizer.")
 
-        supported_llms = ["gemini-3.8-flash", "extractive-evidence-synthesizer"]
+        supported_llms = [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "gemini-3.8-flash",
+            "extractive-evidence-synthesizer",
+        ]
         curr_llm = st.session_state.get("cfg_llm_model", config.llm.model_name)
         if curr_llm in DEPRECATED_GEMINI_MODELS:
             curr_llm = config.llm.model_name

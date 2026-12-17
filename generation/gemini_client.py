@@ -34,11 +34,13 @@ def sanitize_error_message(message: object, secret: Optional[str] = None) -> str
     text = str(message or "")
     if secret and len(secret) > 6:
         text = text.replace(secret, "[REDACTED_API_KEY]")
-    env_key = os.getenv("GOOGLE_API_KEY", "")
-    if env_key and len(env_key) > 6 and env_key != "your_google_api_key_here":
-        text = text.replace(env_key, "[REDACTED_API_KEY]")
-    # Redact standard Google API key patterns (AIza...)
+    for env_name in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"):
+        env_key = os.getenv(env_name, "")
+        if env_key and len(env_key) > 6 and env_key != "your_google_api_key_here":
+            text = text.replace(env_key, "[REDACTED_API_KEY]")
+    # Redact standard Google (AIza...) and Groq (gsk_...) API key patterns
     text = re.sub(r"AIza[0-9A-Za-z\-_]{20,}", "[REDACTED_API_KEY]", text)
+    text = re.sub(r"gsk_[0-9A-Za-z\-_]{16,}", "[REDACTED_API_KEY]", text)
     text = re.sub(r"(?i)(api[_-]?key\s*[=:]\s*)[^\s,;'\"]+", r"\1[REDACTED]", text)
     return text
 
@@ -92,8 +94,30 @@ def reset_gemini_cache() -> None:
     _legacy_model_cache.clear()
 
 
-def _get_streamlit_secret_key() -> Optional[str]:
-    """Read GOOGLE_API_KEY / GEMINI_API_KEY from st.secrets if Streamlit is active."""
+GROQ_MODELS: tuple[str, ...] = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+)
+
+
+def is_groq_model(model_name: Optional[str]) -> bool:
+    """Return True if the model identifier targets Groq Cloud inference."""
+    m = (model_name or "").strip().lower()
+    return bool(
+        m in GROQ_MODELS
+        or m.startswith("groq:")
+        or m.startswith("llama-")
+        or m.startswith("mixtral-")
+        or m.startswith("gemma2-")
+        or m.startswith("qwen-")
+        or m.startswith("deepseek-")
+    )
+
+
+def _get_streamlit_secret_key(
+    key_names: tuple[str, ...] = ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+) -> Optional[str]:
+    """Read provider API keys from st.secrets if Streamlit is active."""
     try:
         import sys
         st = sys.modules.get("streamlit")
@@ -102,13 +126,165 @@ def _get_streamlit_secret_key() -> Optional[str]:
         secrets = getattr(st, "secrets", None)
         if secrets is None:
             return None
-        for k in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        for k in key_names:
             val = secrets.get(k)
             if isinstance(val, str) and val.strip():
                 return val.strip()
     except Exception:
         return None
     return None
+
+
+def call_groq_text(
+    prompt: str,
+    model_name: str = "llama-3.3-70b-versatile",
+    api_key: Optional[str] = None,
+    temperature: float = 0.1,
+    max_tokens: int = 1024,
+    timeout_seconds: float = 30.0,
+) -> dict:
+    """
+    Generate text from Groq Cloud's OpenAI-compatible Chat Completions endpoint
+    without fabricating responses on failure.
+    """
+    clean_model = model_name.split(":", 1)[1].strip() if model_name.startswith("groq:") else model_name
+    if api_key is not None:
+        resolved_key: Optional[str] = api_key
+    else:
+        resolved_key = (
+            os.getenv("GROQ_API_KEY")
+            or _get_streamlit_secret_key(("GROQ_API_KEY",))
+            or (
+                os.getenv("GOOGLE_API_KEY")
+                if (os.getenv("GOOGLE_API_KEY") or "").strip().startswith("gsk_")
+                else None
+            )
+        )
+
+    if not is_valid_api_key(resolved_key):
+        return {
+            "ok": False,
+            "text": None,
+            "sdk": None,
+            "error_type": "missing_api_key",
+            "error": "GROQ_API_KEY is not configured or contains a placeholder value.",
+            "token_count": None,
+        }
+
+    key_str = str(resolved_key).strip()
+    try:
+        import httpx
+    except ImportError:
+        return {
+            "ok": False,
+            "text": None,
+            "sdk": None,
+            "error_type": "sdk_missing",
+            "error": "httpx is required for Groq API calls.",
+            "token_count": None,
+        }
+
+    try:
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {key_str}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": clean_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            },
+            timeout=timeout_seconds,
+        )
+        if resp.status_code >= 400:
+            err_body = sanitize_error_message(resp.text[:300], secret=key_str)
+            if resp.status_code in (401, 403):
+                err_type = "invalid_api_key"
+            elif resp.status_code == 404:
+                err_type = "model_not_found"
+            elif resp.status_code == 429:
+                err_type = "rate_limited"
+            else:
+                err_type = "api_error"
+            return {
+                "ok": False,
+                "text": None,
+                "sdk": "groq-httpx",
+                "error_type": err_type,
+                "error": f"Groq API error ({resp.status_code}): {err_body}",
+                "token_count": None,
+            }
+
+        payload = resp.json()
+        choices = payload.get("choices") or []
+        text = (((choices[0] if choices else {}).get("message") or {}).get("content") or "").strip()
+        if not text:
+            return {
+                "ok": False,
+                "text": None,
+                "sdk": "groq-httpx",
+                "error_type": "empty_response",
+                "error": "Groq returned an empty response.",
+                "token_count": None,
+            }
+
+        usage = payload.get("usage") or {}
+        token_count = {
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
+            "total_tokens": usage.get("total_tokens"),
+        } if usage else None
+
+        return {
+            "ok": True,
+            "text": text,
+            "sdk": "groq-httpx",
+            "error_type": None,
+            "error": None,
+            "token_count": token_count,
+        }
+    except Exception as e:
+        err_type, err_msg = _classify_gemini_exception(e, api_key=key_str, model_name=clean_model)
+        logger.warning("Groq API call failed [%s]: %s", err_type, err_msg)
+        return {
+            "ok": False,
+            "text": None,
+            "sdk": "groq-httpx",
+            "error_type": err_type,
+            "error": err_msg,
+            "token_count": None,
+        }
+
+
+def call_llm_text(
+    prompt: str,
+    model_name: str = "gemini-3.8-flash",
+    api_key: Optional[str] = None,
+    temperature: float = 0.1,
+    max_tokens: int = 1024,
+    timeout_seconds: float = 30.0,
+) -> dict:
+    """Unified dispatcher routing Groq models to call_groq_text and Gemini models to call_gemini_text."""
+    if is_groq_model(model_name):
+        return call_groq_text(
+            prompt=prompt,
+            model_name=model_name,
+            api_key=api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+        )
+    return call_gemini_text(
+        prompt=prompt,
+        model_name=model_name,
+        api_key=api_key,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def call_gemini_text(
@@ -140,6 +316,15 @@ def call_gemini_text(
             "sdk": None,
             "error_type": "missing_api_key",
             "error": "GOOGLE_API_KEY is not configured or contains a placeholder value.",
+            "token_count": None,
+        }
+    if str(resolved_key).strip().startswith("gsk_"):
+        return {
+            "ok": False,
+            "text": None,
+            "sdk": None,
+            "error_type": "invalid_api_key",
+            "error": "Key starts with 'gsk_' (Groq API key). Select a Groq model (e.g. llama-3.3-70b-versatile) or set a Google Gemini key.",
             "token_count": None,
         }
 

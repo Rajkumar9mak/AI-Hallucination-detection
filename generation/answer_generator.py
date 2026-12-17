@@ -13,7 +13,13 @@ import re
 import time
 from typing import Optional
 
-from generation.gemini_client import call_gemini_text, has_gemini_sdk, is_valid_api_key
+from generation.gemini_client import (
+    call_gemini_text,
+    call_groq_text,
+    has_gemini_sdk,
+    is_groq_model,
+    is_valid_api_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -405,13 +411,22 @@ def generate_answer(
         model_used = "extractive-evidence-synthesizer"
         answer = _extractive_answer_fallback(query, evidence_chunks)
     else:
-        gemini_res = call_gemini_text(
-            prompt=prompt,
-            model_name=model_name,
-            api_key=api_key,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+        if is_groq_model(model_name):
+            gemini_res = call_groq_text(
+                prompt=prompt,
+                model_name=model_name,
+                api_key=api_key,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        else:
+            gemini_res = call_gemini_text(
+                prompt=prompt,
+                model_name=model_name,
+                api_key=api_key,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
         if gemini_res["ok"] and gemini_res["text"]:
             answer = gemini_res["text"]
             model_used = model_name

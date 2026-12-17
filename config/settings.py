@@ -58,15 +58,16 @@ LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 class _SecretRedactingFilter(logging.Filter):
     """Redact API keys and token-like secrets before writing any log record."""
 
-    _KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z\-_]{20,}")
+    _KEY_PATTERN = re.compile(r"(?:AIza[0-9A-Za-z\-_]{20,}|gsk_[0-9A-Za-z\-_]{16,})")
     _ASSIGN_PATTERN = re.compile(r"(?i)(api[_-]?key\s*[=:]\s*)[^\s,;'\"]+")
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
-            env_key = os.getenv("GOOGLE_API_KEY", "").strip()
-            if env_key and len(env_key) > 6 and env_key != "your_google_api_key_here":
-                msg = msg.replace(env_key, "[REDACTED_API_KEY]")
+            for env_name in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"):
+                env_key = os.getenv(env_name, "").strip()
+                if env_key and len(env_key) > 6 and env_key != "your_google_api_key_here":
+                    msg = msg.replace(env_key, "[REDACTED_API_KEY]")
             msg = self._KEY_PATTERN.sub("[REDACTED_API_KEY]", msg)
             msg = self._ASSIGN_PATTERN.sub(r"\1[REDACTED]", msg)
             record.msg = msg
@@ -127,7 +128,9 @@ class RetrievalConfig:
     enable_query_rewriting: bool = os.getenv("ENABLE_QUERY_REWRITING", "false").lower() == "true"
 
 
-def _read_streamlit_secret_api_key() -> Optional[str]:
+def _read_streamlit_secret_api_key(
+    key_names: tuple[str, ...] = ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+) -> Optional[str]:
     """Safely check st.secrets when running inside Streamlit (e.g. Streamlit Community Cloud)."""
     try:
         import sys
@@ -137,7 +140,7 @@ def _read_streamlit_secret_api_key() -> Optional[str]:
         secrets = getattr(st, "secrets", None)
         if secrets is None:
             return None
-        for key_name in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        for key_name in key_names:
             val = secrets.get(key_name)
             if isinstance(val, str) and val.strip():
                 return val.strip()
@@ -147,6 +150,7 @@ def _read_streamlit_secret_api_key() -> Optional[str]:
 
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 DEPRECATED_GEMINI_MODELS = frozenset({
     "gemini-2.0-flash",
     "gemini-2.0-flash-001",
@@ -159,14 +163,21 @@ DEPRECATED_GEMINI_MODELS = frozenset({
 
 @dataclass
 class LLMConfig:
-    """Configuration for LLM answer generation."""
+    """Configuration for LLM answer generation (Gemini & Groq)."""
     provider: str = os.getenv("LLM_PROVIDER", "gemini")
     model_name: str = os.getenv("LLM_MODEL", DEFAULT_GEMINI_MODEL)
     api_key: Optional[str] = field(
         default_factory=lambda: (
             os.getenv("GOOGLE_API_KEY")
             or os.getenv("GEMINI_API_KEY")
-            or _read_streamlit_secret_api_key()
+            or _read_streamlit_secret_api_key(("GOOGLE_API_KEY", "GEMINI_API_KEY"))
+            or None
+        )
+    )
+    groq_api_key: Optional[str] = field(
+        default_factory=lambda: (
+            os.getenv("GROQ_API_KEY")
+            or _read_streamlit_secret_api_key(("GROQ_API_KEY",))
             or None
         )
     )
@@ -273,15 +284,27 @@ def get_config() -> AppConfig:
         _config.llm.api_key = (
             os.getenv("GOOGLE_API_KEY")
             or os.getenv("GEMINI_API_KEY")
-            or _read_streamlit_secret_api_key()
+            or _read_streamlit_secret_api_key(("GOOGLE_API_KEY", "GEMINI_API_KEY"))
             or None
         )
+        _config.llm.groq_api_key = (
+            os.getenv("GROQ_API_KEY")
+            or _read_streamlit_secret_api_key(("GROQ_API_KEY",))
+            or None
+        )
+        if os.getenv("LLM_PROVIDER"):
+            _config.llm.provider = os.getenv("LLM_PROVIDER", _config.llm.provider)
         if os.getenv("LLM_MODEL"):
             _config.llm.model_name = os.getenv("LLM_MODEL", _config.llm.model_name)
-    elif not _config.llm.api_key:
-        secret_key = _read_streamlit_secret_api_key()
-        if secret_key:
-            _config.llm.api_key = secret_key
+    else:
+        if not _config.llm.api_key:
+            secret_key = _read_streamlit_secret_api_key(("GOOGLE_API_KEY", "GEMINI_API_KEY"))
+            if secret_key:
+                _config.llm.api_key = secret_key
+        if not _config.llm.groq_api_key:
+            groq_secret = _read_streamlit_secret_api_key(("GROQ_API_KEY",))
+            if groq_secret:
+                _config.llm.groq_api_key = groq_secret
     return _config
 
 

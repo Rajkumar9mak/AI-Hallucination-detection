@@ -137,10 +137,10 @@ def verify_claim_with_llm(
         for i, c in enumerate(evidence_chunks)
     )
 
-    from generation.gemini_client import call_gemini_text
+    from generation.gemini_client import call_llm_text
 
     prompt = _LLM_VERIFY_PROMPT.format(claim=claim, evidence=evidence_text)
-    res = call_gemini_text(
+    res = call_llm_text(
         prompt=prompt,
         model_name=model_name,
         api_key=api_key,

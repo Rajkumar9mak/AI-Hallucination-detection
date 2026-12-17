@@ -537,3 +537,44 @@ def test_scenario_e_frontend_no_raw_html_markdown_code_blocks():
             assert not line.startswith("    "), f"Indented HTML line risks Markdown code block: {line!r}"
         assert "`" not in block, "Avoid Markdown backticks inside HTML blocks"
     assert clean_html("    <div>\n        <span>OK</span>\n    </div>") == "<div>\n<span>OK</span>\n</div>"
+
+
+def test_groq_provider_routing_and_key_redaction(monkeypatch):
+    """Verify Groq model detection, mocked Groq REST generation, gsk_ redaction, and Gemini guard."""
+    from generation.gemini_client import call_gemini_text, call_groq_text, is_groq_model, sanitize_error_message
+
+    assert is_groq_model("llama-3.3-70b-versatile") is True
+    assert is_groq_model("llama-3.1-8b-instant") is True
+    assert is_groq_model("gemini-3.8-flash") is False
+
+    fake_gsk = "gsk_ExampleSecretGroqKeyValue1234567890abcd"
+    redacted = sanitize_error_message(f"Authorization Bearer {fake_gsk} failed", secret=fake_gsk)
+    assert fake_gsk not in redacted
+    assert "REDACTED" in redacted
+
+    # Passing a gsk_ key to call_gemini_text must explain provider mismatch clearly instead of hitting Google
+    g_res = call_gemini_text("Hello", model_name="gemini-3.8-flash", api_key=fake_gsk)
+    assert g_res["ok"] is False
+    assert g_res["error_type"] == "invalid_api_key"
+    assert "groq" in g_res["error"].lower()
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {
+                "choices": [{"message": {"content": "RAG has two phases: retrieval and generation."}}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 10, "total_tokens": 25},
+            }
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: _FakeResp())
+    ev = [{"chunk_id": "c1", "source_name": "doc.pdf", "page_number": 9, "text": "RAG has retrieval and generation stages."}]
+    ans_res = generate_answer(
+        "What are the two phases?",
+        ev,
+        model_name="llama-3.3-70b-versatile",
+        api_key=fake_gsk,
+    )
+    assert ans_res["is_fallback"] is False
+    assert ans_res["model_used"] == "llama-3.3-70b-versatile"
+    assert "retrieval and generation" in ans_res["answer"].lower()
+    assert call_groq_text("Test", api_key="")["error_type"] == "missing_api_key"
