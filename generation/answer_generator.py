@@ -54,6 +54,8 @@ _SYNONYM_MAP: dict[str, set[str]] = {
     "information": {"info", "details"},
     "min": {"minimum", "lowest"},
     "max": {"maximum", "highest"},
+    "author": {"citation", "correspondence", "by", "university"},
+    "authors": {"citation", "correspondence", "by", "university"},
 }
 
 _STOP_WORDS = {

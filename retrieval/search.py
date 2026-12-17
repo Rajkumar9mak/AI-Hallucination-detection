@@ -8,6 +8,7 @@ traceability, and multi-signal retrieval confidence assessment.
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -286,6 +287,44 @@ class RetrieverManager:
             results = [ch for ch in results if ch.get("source_name") in allowed_set]
 
         results = [_enrich_chunk_traceability(ch, method) for ch in results]
+
+        # Front-matter metadata recall assist for author/title/affiliation/publication queries
+        q_low_orig = (q_trace["original_query"] or "").lower()
+        is_meta_query = any(
+            kw in q_low_orig
+            for kw in (
+                "author", "authors", "who wrote", "written by", "title", "affiliation",
+                "published", "received", "revised", "accepted", "doi", "abstract", "venue",
+            )
+        )
+        if is_meta_query and indexed_chunks:
+            allowed_set = set(active_filter) if active_filter else None
+            q_meta_terms = set(re.findall(r"[a-z0-9]{2,}", q_low_orig))
+            front_chunks = [
+                cand for cand in indexed_chunks
+                if cand.get("page_number") == 1
+                and (not allowed_set or cand.get("source_name") in allowed_set)
+            ]
+            front_chunks.sort(
+                key=lambda c: len(q_meta_terms & set(re.findall(r"[a-z0-9]{2,}", c.get("text", "").lower()))),
+                reverse=True,
+            )
+            # Keep up to 4 query-relevant lead chunks per scoped document
+            front_by_src: dict[str, int] = {}
+            prepended: list[dict] = []
+            existing_cids = {c.get("chunk_id") for c in results}
+            for fc in front_chunks:
+                src = str(fc.get("source_name", "unknown"))
+                if front_by_src.get(src, 0) >= 4:
+                    continue
+                if fc.get("chunk_id") not in existing_cids:
+                    enr = _enrich_chunk_traceability(dict(fc), f"{method}_frontmatter")
+                    enr["score"] = enr.get("score") or 0.35
+                    prepended.append(enr)
+                    existing_cids.add(fc.get("chunk_id"))
+                front_by_src[src] = front_by_src.get(src, 0) + 1
+            if prepended:
+                results = prepended + results
 
         reranking_scores: Optional[list[dict]] = None
         reranking_applied = False

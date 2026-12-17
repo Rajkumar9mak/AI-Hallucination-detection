@@ -198,6 +198,16 @@ def extract_normalized_numbers(text: str) -> list[dict]:
         if any(ds <= s and e <= de for ds, de in date_spans):
             continue
 
+        # Skip alphanumeric/hyphenated identifiers (e.g. RAGHalu-1, GPT-3.5, v3) and structural refs (Page 3, Table 3)
+        full_text = text or ""
+        if s > 0 and (full_text[s - 1].isalpha() or full_text[s - 1] == "-"):
+            continue
+        if e < len(full_text) and full_text[e] == "-" and e + 1 < len(full_text) and full_text[e + 1].isalpha():
+            continue
+        ctx_before = full_text[max(0, s - 16):s].lower()
+        if re.search(r"\b(?:page|table|figure|section|chapter|part|tier|step|p\.?)\s*$", ctx_before):
+            continue
+
         # Skip section numbering like "1." at start of line unless unit/scale present
         scale_raw = (m.group("scale") or "").lower().strip()
         unit_raw = (m.group("unit_direct") or m.group("unit_after") or "").lower().strip()
@@ -393,6 +403,8 @@ _NON_ENTITY_STARTERS = {
     "Therefore", "Moreover", "Additionally", "Furthermore", "According",
     "Based", "In", "On", "At", "For", "By", "From", "With", "No", "Yes",
     "True", "False", "Page", "Table", "Section", "Chapter", "Method",
+    "Keywords", "Abstract", "Introduction", "Conclusion", "References",
+    "Acknowledgements", "Appendix", "Review", "Mathematics", "Figure",
     "January", "February", "March", "April", "May", "June", "July",
     "August", "September", "October", "November", "December",
     "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec",
@@ -446,8 +458,11 @@ def verify_entities(claim_text: str, evidence_chunks: list[dict]) -> list[dict]:
 
         for chunk in evidence_chunks:
             chunk_text = chunk.get("text", "")
-            chunk_norm = re.sub(r"\.", "", chunk_text).lower()
-            if re.search(rf"\b{re.escape(ent_norm)}\b", chunk_norm):
+            chunk_norm = re.sub(r"\s+", " ", re.sub(r"\.", "", chunk_text)).lower()
+            parts = [p.strip() for p in re.split(r"\s+and\s+", ent_norm) if len(p.strip()) >= 2]
+            if re.search(rf"\b{re.escape(ent_norm)}\b", chunk_norm) or (
+                len(parts) > 1 and all(re.search(rf"\b{re.escape(pt)}\b", chunk_norm) for pt in parts)
+            ):
                 found_chunk = chunk
                 break
 

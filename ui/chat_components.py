@@ -71,6 +71,7 @@ def render_verification_summary(
             </div>
         </div>
         <div style="margin-top: 8px; font-size: 12.5px; color: #D4D4D8;">{_esc(detail)}</div>
+        {f'''<div style="margin-top: 4px; font-size: 11.5px; color: #D4D4D8;">3-Label Classification: <b>{_esc((overall_assessment or {}).get("external_3label_summary", {}).get("overall_label", "N/A"))}</b> (Supported: {(overall_assessment or {}).get("external_3label_summary", {}).get("supported", 0)} • Unsupported: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported", 0)} [Contradicted: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported_breakdown", {}).get("contradicted", 0)}, Not Established: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported_breakdown", {}).get("not_established", 0)}] • Neutral: {(overall_assessment or {}).get("external_3label_summary", {}).get("neutral", 0)})</div>''' if (overall_assessment or {}).get("external_3label_summary") else ''}
         <div style="margin-top: 6px; font-size: 11.5px; color: #A1A1AA; display: flex; flex-wrap: wrap; gap: 12px;">
             <span>Verifier: {verifier_tag}</span>
         </div>
@@ -142,13 +143,28 @@ def render_claim_card(item: dict, display_num: int):
         else ""
     )
 
+    ext_cls = item.get("external_status")
+    int_cls = item.get("internal_status")
+    tax_str = (
+        f" • 3-Label: {ext_cls} ({int_cls})"
+        if ext_cls and int_cls and ext_cls != int_cls
+        else (f" • 3-Label: {ext_cls}" if ext_cls else "")
+    )
+    top_ev_cite = ""
+    if evidence:
+        ev0 = evidence[0]
+        top_ev_cite = (
+            f" • Source: {_esc(ev0.get('source_name', 'Unknown'))} "
+            f"(p.{_esc(ev0.get('page_number', '?'))}, `{_esc(ev0.get('chunk_id', '?'))}`)"
+        )
+
     st.markdown(f"""
     <div class="claim-card-container" style="border-left: 4px solid {border_color}; margin-bottom: 10px;">
         <div class="claim-header">
             <div>
                 <span class="claim-id-pill">{_esc(claim_id.upper())}</span>
                 <span style="font-size: 12px; color: #A1A1AA; margin-left: 8px;">{_esc(conf_str)}</span>
-                <span style="font-size: 12px; color: #A1A1AA; margin-left: 8px;">• {_esc(span_str)}</span>
+                <span style="font-size: 12px; color: #A1A1AA; margin-left: 8px;">• {_esc(span_str)}{_esc(tax_str)}</span>
             </div>
             <div>
                 {badge_html}
@@ -156,7 +172,7 @@ def render_claim_card(item: dict, display_num: int):
         </div>
         <div class="claim-text">"{_esc(claim_text)}"</div>
         {span_preview_html}
-        <div style="font-size: 11.5px; color: #A1A1AA; margin-top: 6px;">{verifier_str}</div>
+        <div style="font-size: 11.5px; color: #A1A1AA; margin-top: 6px;">{verifier_str}{top_ev_cite}</div>
         {note_html}
     </div>
     """, unsafe_allow_html=True)

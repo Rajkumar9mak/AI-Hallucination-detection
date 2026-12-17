@@ -172,6 +172,36 @@ def get_nli_status(
 _NLI_LABELS = ["contradiction", "entailment", "neutral"]
 
 
+def _resolve_nli_labels(model: Any) -> list[str]:
+    """Read label order from a Transformers CrossEncoder config when available."""
+    cfg = getattr(getattr(model, "model", None), "config", None)
+    id2label = getattr(cfg, "id2label", None)
+    if isinstance(id2label, dict) and len(id2label) == 3:
+        ordered = [str(id2label.get(i) or id2label.get(str(i), "")).lower().strip() for i in range(3)]
+        if set(ordered) == {"contradiction", "entailment", "neutral"}:
+            return ordered
+    return list(_NLI_LABELS)
+
+
+def _normalize_nli_scores(raw_scores: Any, labels: list[str]) -> dict[str, float]:
+    """
+    Convert NLI outputs (raw logits or pre-normalized probabilities) into a valid
+    probability dict over {contradiction, entailment, neutral} summing to 1.0.
+    """
+    arr = np.asarray([float(x) for x in raw_scores], dtype=np.float64)
+    if arr.size != len(labels):
+        return {lbl: 0.0 for lbl in labels}
+    total = float(arr.sum())
+    if np.any(arr < 0.0) or np.any(arr > 1.0) or abs(total - 1.0) > 1e-3:
+        shifted = arr - np.max(arr)
+        exp_vals = np.exp(shifted)
+        denom = float(exp_vals.sum())
+        probs = exp_vals / (denom if denom > 0.0 else 1.0)
+    else:
+        probs = arr
+    return {label: float(p) for label, p in zip(labels, probs)}
+
+
 def verify_claim_against_evidence(
     claim: str,
     evidence_text: str,
@@ -211,7 +241,10 @@ def verify_claim_against_evidence(
 
     try:
         # NLI format: (premise, hypothesis) = (evidence, claim)
-        scores = model.predict([(evidence_text, claim)])[0]
+        try:
+            scores = model.predict([(evidence_text, claim)], apply_softmax=True)[0]
+        except TypeError:
+            scores = model.predict([(evidence_text, claim)])[0]
     except Exception as e:
         err_msg = f"NLI inference error ({type(e).__name__}: {e})"
         logger.error(err_msg)
@@ -227,10 +260,8 @@ def verify_claim_against_evidence(
             "error": err_msg,
         }
 
-    score_dict = {
-        label: float(score)
-        for label, score in zip(_NLI_LABELS, scores)
-    }
+    labels = _resolve_nli_labels(model)
+    score_dict = _normalize_nli_scores(scores, labels)
     predicted_label = max(score_dict, key=lambda lbl: score_dict[lbl])
 
     return {
@@ -320,9 +351,12 @@ def verify_claims_batch(
     if all_pairs:
         try:
             try:
-                all_scores = list(model.predict(all_pairs, batch_size=batch_size))
+                all_scores = list(model.predict(all_pairs, batch_size=batch_size, apply_softmax=True))
             except TypeError:
-                all_scores = list(model.predict(all_pairs))
+                try:
+                    all_scores = list(model.predict(all_pairs, batch_size=batch_size))
+                except TypeError:
+                    all_scores = list(model.predict(all_pairs))
         except Exception as e:
             err_msg = f"NLI batch inference error ({type(e).__name__}: {e})"
             logger.error(err_msg)
@@ -339,12 +373,11 @@ def verify_claims_batch(
                 for c, _ in claim_evidence_list
             ]
 
-    # Group scored evidence back per claim
+    # Group scored evidence back per claim with normalized probability distributions
+    labels = _resolve_nli_labels(model)
     grouped_entries: dict[int, list[dict]] = {i: [] for i in range(len(claim_evidence_list))}
     for (claim_idx, ev_idx, chunk), raw_scores in zip(pair_owners, all_scores):
-        score_dict = {
-            label: float(score) for label, score in zip(_NLI_LABELS, raw_scores)
-        }
+        score_dict = _normalize_nli_scores(raw_scores, labels)
         predicted = max(score_dict, key=lambda lbl: score_dict[lbl])
         grouped_entries[claim_idx].append({
             "evidence_chunk_id": chunk.get("chunk_id", f"unk_{ev_idx}"),

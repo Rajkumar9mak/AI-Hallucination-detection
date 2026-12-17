@@ -1,0 +1,197 @@
+{
+  "dataset_name": "ClaimGuard Dual-PDF Grounded QA & Verification Reference",
+  "version": "1.0",
+  "documents": [
+    {
+      "filename": "mathematics-13-00856-v2.pdf",
+      "title": "Hallucination Mitigation for Retrieval-Augmented Large Language Models: A Review",
+      "authors": ["Wan Zhang", "Jing Zhang"],
+      "venue": "Mathematics 2025, 13, 856",
+      "pages": 33
+    },
+    {
+      "filename": "2024.emnlp-industry.2.pdf",
+      "title": "Two-tiered Encoder-based Hallucination Detection for Retrieval-Augmented Generation in the Wild",
+      "authors": ["Ilana Zimmerman", "Jadin Tredup", "Ethan Selfridge", "Joseph Bradley"],
+      "venue": "EMNLP 2024 Industry Track, pages 8-22",
+      "pages": 15
+    }
+  ],
+  "items": [
+    {
+      "id": "qa_01_direct_factual_pdf1",
+      "category": "1_direct_factual",
+      "scenario": "A",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "page_hint": 1,
+      "question": "Who are the authors and affiliation of Hallucination Mitigation for Retrieval-Augmented Large Language Models: A Review?",
+      "expected_keywords": ["Wan Zhang", "Jing Zhang", "Southeast University", "Nanjing"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "Wan Zhang and Jing Zhang from Southeast University wrote the review on hallucination mitigation for retrieval-augmented large language models."
+    },
+    {
+      "id": "qa_02_direct_factual_pdf2",
+      "category": "2_multi_sentence_synthesis",
+      "scenario": "B",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": 2,
+      "question": "How is the RAGHalu two-tiered architecture structured and what labels does each classifier predict?",
+      "expected_keywords": ["RAGHalu-1", "RAGHalu-2", "VERIFIABLE", "NO-INFO", "SUPPORTED", "UNSUPPORTED"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "RAGHalu consists of two binary classifiers, RAGHalu-1 predicting VERIFIABLE versus NO-INFO and RAGHalu-2 predicting SUPPORTED versus UNSUPPORTED."
+    },
+    {
+      "id": "qa_03_numeric_dates_pdf1",
+      "category": "3_numeric_dates",
+      "scenario": "A",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "page_hint": 1,
+      "question": "When was Mathematics 2025, 13, 856 received, revised, accepted, and published?",
+      "expected_keywords": ["4 February 2025", "1 March 2025", "3 March 2025", "4 March 2025"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "The Mathematics review article was received on 4 February 2025, accepted on 3 March 2025, and published on 4 March 2025."
+    },
+    {
+      "id": "qa_04_table_specific_pdf2",
+      "category": "4_table_specific",
+      "scenario": "A",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": 5,
+      "question": "In Table 3 of 2024.emnlp-industry.2.pdf, what balanced accuracies did RAGHalu-2 achieve on HaluEval, Bank, and Telecom?",
+      "expected_keywords": ["HaluEval", "0.95", "Bank", "Telecom", "0.97"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "In Table 3, RAGHalu-2 achieved 0.95 on HaluEval, 0.95 on Bank, and 0.97 on Telecom."
+    },
+    {
+      "id": "qa_05_sections_lists_pdf1",
+      "category": "5_sections_lists",
+      "scenario": "A",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "page_hint": 3,
+      "question": "List all four mitigation stages noted in the review introduction on page 3 of mathematics-13-00856-v2.pdf.",
+      "expected_keywords": ["pre-training", "supervised fine-tuning", "RLHF", "inference"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "The four mitigation stages mentioned on page 3 are pre-training, supervised fine-tuning, reinforcement learning from human feedback, and inference."
+    },
+    {
+      "id": "qa_06_multi_page_pdf2",
+      "category": "6_multi_page",
+      "scenario": "B",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": 4,
+      "question": "Which LLMs were prompted alongside production GPT-3.5-turbo to generate varied responses for RAGHalu dataset development?",
+      "expected_keywords": ["GPT-3.5-turbo", "Xwin-LM-70b", "llama2-70b-chat", "falcon-7b-instruct", "llama2-13b"],
+      "expected_external_status": "SUPPORTED",
+      "expected_internal_status": "SUPPORTED",
+      "probe_supported_claim": "Alongside GPT-3.5-turbo, the authors prompted Xwin-LM-70b, llama2-70b-chat, falcon-7b-instruct, and llama2-13b."
+    },
+    {
+      "id": "qa_07_contradiction_numeric",
+      "category": "7_negation_contradiction",
+      "scenario": "C",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": 5,
+      "question": "Verify false claim: RAGHalu-2 scored 0.42 on HaluEval in Table 3.",
+      "expected_external_status": "UNSUPPORTED",
+      "expected_internal_status": "CONTRADICTED",
+      "probe_contradicted_claim": "In Table 3, RAGHalu-2 achieved a score of 0.42 on HaluEval."
+    },
+    {
+      "id": "qa_08_contradiction_entity",
+      "category": "8_subtle_distortion",
+      "scenario": "C",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "page_hint": 1,
+      "question": "Verify false claim: The Mathematics 2025 review article has 50 pages and was authored at Stanford University in 2021.",
+      "expected_external_status": "UNSUPPORTED",
+      "expected_internal_status": "CONTRADICTED",
+      "probe_contradicted_claim": "The Mathematics review paper was written at Stanford University and published in 2021."
+    },
+    {
+      "id": "qa_09_partial_support_compound",
+      "category": "9_partial_support",
+      "scenario": "B",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": 1,
+      "question": "Evaluate compound claim mixing true affiliation and false score.",
+      "expected_external_status": "UNSUPPORTED",
+      "expected_internal_status": "NOT_ESTABLISHED",
+      "probe_mixed_claim": "Ilana Zimmerman is affiliated with Numa, and RAGHalu achieved 99.9% accuracy on ImageNet classification."
+    },
+    {
+      "id": "qa_10_unanswerable_missing",
+      "category": "10_unanswerable_missing",
+      "scenario": "D",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "page_hint": null,
+      "question": "What exact dollar GPU rental budget in USD did the RAGHalu authors spend on training DeBERTa-v3-large?",
+      "expected_external_status": "UNSUPPORTED",
+      "expected_internal_status": "NOT_ESTABLISHED",
+      "probe_not_established_claim": "The RAGHalu authors spent exactly $14,500 USD on NVIDIA A100 cloud rentals."
+    },
+    {
+      "id": "qa_11_out_of_domain",
+      "category": "11_out_of_domain",
+      "scenario": "D",
+      "target_pdf": null,
+      "page_hint": null,
+      "question": "What is the boiling point of liquid nitrogen on Mars and current FIFA World Cup champion?",
+      "expected_external_status": "UNSUPPORTED",
+      "expected_internal_status": "NOT_ESTABLISHED"
+    },
+    {
+      "id": "qa_12_compound_multi_claim",
+      "category": "12_compound_claims",
+      "scenario": "B",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "page_hint": 1,
+      "question": "Check multi-claim decomposition.",
+      "expected_external_status": "SUPPORTED",
+      "probe_compound_text": "Wan Zhang is affiliated with Southeast University in Nanjing, and the review paper was published in Mathematics on 4 March 2025."
+    },
+    {
+      "id": "qa_13_neutral_non_verifiable",
+      "category": "13_neutral_subjective",
+      "scenario": "E",
+      "target_pdf": null,
+      "page_hint": null,
+      "question": "Check subjective meta remark handling.",
+      "expected_external_status": "NEUTRAL",
+      "expected_internal_status": "NEUTRAL",
+      "probe_neutral_claim": "In my opinion, two-tiered classification is probably the most elegant design choice."
+    },
+    {
+      "id": "qa_14_document_scoping_pdf1_only",
+      "category": "14_document_scoping",
+      "scenario": "A",
+      "target_pdf": "mathematics-13-00856-v2.pdf",
+      "question": "In the first PDF (mathematics-13-00856-v2.pdf), what datasets are listed in Table 4 for PAL?"
+    },
+    {
+      "id": "qa_15_document_scoping_pdf2_only",
+      "category": "15_document_scoping_pdf2",
+      "scenario": "A",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "question": "In 2024.emnlp-industry.2.pdf, why was customer service chat data pseudo-anonymized before training and evaluation?"
+    },
+    {
+      "id": "qa_16_cross_document_comparison",
+      "category": "16_cross_document_comparison",
+      "scenario": "B",
+      "target_pdf": null,
+      "question": "Compare both PDFs on what each focuses on regarding RAG hallucination: survey/mitigation vs encoder detection."
+    },
+    {
+      "id": "qa_17_exhaustive_query",
+      "category": "17_exhaustive_retrieval",
+      "scenario": "A",
+      "target_pdf": "2024.emnlp-industry.2.pdf",
+      "question": "List all models compared in Table 3 of 2024.emnlp-industry.2.pdf across HaluEval, FactScore, and Bank."
+    }
+  ]
+}

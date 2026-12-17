@@ -173,6 +173,16 @@ def _render_assistant_message(msg: dict, msg_index: int) -> None:
             )
 
         evidence_pool = meta.get("evidence_pool") or meta.get("retrieval", {}).get("evidence", [])
+        struct_resp = meta.get("structured_response") or {}
+        if struct_resp.get("sources"):
+            with st.expander(f"📑 Grounded Sources & Status ({struct_resp.get('evidence_status', 'N/A')})", expanded=False):
+                st.caption(f"Evidence Status: **{struct_resp.get('evidence_status', 'N/A')}**")
+                for src_item in struct_resp["sources"]:
+                    sec_part = f" | Section: {src_item['section']}" if src_item.get("section") else ""
+                    st.markdown(
+                        f"- `{src_item.get('source_name', 'Unknown')}` — Page {src_item.get('page_number', '?')}{sec_part} (`{src_item.get('chunk_id', '?')}`)"
+                    )
+
         if evidence_pool:
             with st.expander(f"📚 Evidence Considered ({len(evidence_pool)} chunk(s))", expanded=False):
                 for ev in evidence_pool:
@@ -332,6 +342,15 @@ def render_ai_chat(store: ConversationStore | None = None) -> None:
         )
         st.markdown('</div>', unsafe_allow_html=True)
 
+        selected_scope_docs: list[str] = []
+        if len(active_docs) >= 2:
+            selected_scope_docs = st.multiselect(
+                "Scope to PDF(s) (leave empty for Smart Auto-Scope across all PDFs)",
+                options=active_docs,
+                default=[],
+                key="chat_doc_scope_select",
+            )
+
         t_plus, t_model, t_effort, t_method, t_send = st.columns(
             [0.45, 1.35, 1.15, 1.25, 0.55],
             vertical_alignment="center",
@@ -392,6 +411,7 @@ def render_ai_chat(store: ConversationStore | None = None) -> None:
             _run_chat_query(
                 q, active_conv_id, pipeline, store, config,
                 selected_method, selected_effort, selected_model_id,
+                source_filter=selected_scope_docs or None,
             )
         else:
             st.warning("Please enter a query to run.")
@@ -519,6 +539,7 @@ def _run_chat_query(
     method_label: str,
     effort_label: str,
     selected_model_id: str,
+    source_filter: list[str] | None = None,
 ):
     """Execute pipeline query with selected model/settings and persist results to SQLite."""
     if not pipeline or not pipeline.is_ready:
@@ -604,6 +625,7 @@ def _run_chat_query(
                 enable_experimental_ml=exp_ml_enabled,
                 risk_model_path=risk_model_path,
                 risk_calibrator_path=risk_cal_path,
+                source_filter=source_filter,
             )
             if "error" in result:
                 st.error(sanitize_error_message(result["error"]))

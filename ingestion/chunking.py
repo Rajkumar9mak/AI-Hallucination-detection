@@ -132,14 +132,28 @@ def _split_table_block(
     raw_lines = block_text.splitlines()
     prefix_lines: list[str] = []
     data_start_idx = 0
-    if raw_lines and raw_lines[0].strip().startswith("[Table"):
+    # Skip leading heading / blank lines preceding `[Table]` so the real table header is preserved
+    tbl_idx = next((idx for idx, ln in enumerate(raw_lines) if ln.strip().startswith("[Table")), None)
+    if tbl_idx is not None:
+        prefix_lines.extend(raw_lines[:tbl_idx])
+        prefix_lines.append(raw_lines[tbl_idx].strip())
+        data_start_idx = tbl_idx + 1
+    elif raw_lines and raw_lines[0].strip().startswith("[Table"):
         prefix_lines.append(raw_lines[0].strip())
         data_start_idx = 1
+    while data_start_idx < len(raw_lines) and not raw_lines[data_start_idx].strip():
+        data_start_idx += 1
     if data_start_idx < len(raw_lines):
         prefix_lines.append(raw_lines[data_start_idx])
         data_start_idx += 1
 
-    header_block = "\n".join(prefix_lines)
+    # Compact continuation header used when a chunk overflows onto a second chunk
+    header_only_lines: list[str] = []
+    if tbl_idx is not None:
+        header_only_lines.append(raw_lines[tbl_idx].strip())
+    if prefix_lines:
+        header_only_lines.append(prefix_lines[-1])
+    header_block = "\n".join(header_only_lines)
     rows = raw_lines[data_start_idx:]
     if not rows:
         # Single header line longer than max_len: fall back cleanly to line slice
@@ -152,35 +166,50 @@ def _split_table_block(
 
     chunks: list[dict] = []
     cur_lines = list(prefix_lines)
-    approx_offset = base_offset
+    has_data_row = False
+    chunk_start_offset = base_offset
+    block_end = base_offset + len(block_text)
+    last_row_end = chunk_start_offset
+    search_cursor = 0
 
     for row in rows:
+        row_rel = block_text.find(row, search_cursor)
+        row_abs_end = (base_offset + row_rel + len(row)) if row_rel != -1 else block_end
+        if row_rel != -1:
+            search_cursor = row_rel + len(row)
+
         candidate = "\n".join(cur_lines + [row])
         if len(candidate) <= max_len:
             cur_lines.append(row)
+            has_data_row = True
+            last_row_end = row_abs_end
         else:
-            emitted = "\n".join(cur_lines)
-            if emitted.strip():
-                chunks.append({
-                    "text": emitted,
-                    "char_start": approx_offset,
-                    "char_end": min(base_offset + len(block_text), approx_offset + len(emitted)),
-                    "chunk_type": "table",
-                })
-                approx_offset += len(emitted) + 1
+            if has_data_row or not chunks:
+                emitted = "\n".join(cur_lines)
+                if emitted.strip():
+                    c_end = max(chunk_start_offset + 1, min(block_end, last_row_end))
+                    chunks.append({
+                        "text": emitted,
+                        "char_start": chunk_start_offset,
+                        "char_end": c_end,
+                        "chunk_type": "table",
+                    })
+                    chunk_start_offset = row_rel + base_offset if row_rel != -1 else c_end
             # Start continuation chunk with header repeated if it fits
             if len(header_block) + 1 + len(row) <= max_len:
-                cur_lines = list(prefix_lines) + [row]
+                cur_lines = list(header_only_lines) + [row]
             else:
                 cur_lines = [row[:max_len]]
+            has_data_row = True
+            last_row_end = row_abs_end
 
-    if len(cur_lines) > len(prefix_lines) or not chunks:
+    if has_data_row or not chunks:
         emitted = "\n".join(cur_lines)
         if emitted.strip():
             chunks.append({
                 "text": emitted,
-                "char_start": approx_offset,
-                "char_end": min(base_offset + len(block_text), approx_offset + len(emitted)),
+                "char_start": min(chunk_start_offset, block_end - 1),
+                "char_end": block_end,
                 "chunk_type": "table",
             })
     return chunks

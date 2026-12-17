@@ -122,6 +122,7 @@ def render_claim_analysis(store: ConversationStore | None = None) -> None:
                     <span class="claim-id-pill">{_esc(claim_id.upper())}</span>
                     <span style="font-size: 12px; color: {p['text_secondary']}; margin-left: 8px;">Span: <code>{_esc(span_str)}</code></span>
                     <span style="font-size: 12px; color: {p['text_secondary']}; margin-left: 8px;">Type: <code>{_esc(ctypes)}</code></span>
+                    <span style="font-size: 12px; color: {p['text_secondary']}; margin-left: 8px;">3-Label: <code>{_esc(item.get('external_status', 'N/A'))} ({_esc(item.get('internal_status', 'N/A'))})</code></span>
                 </div>
                 <span class="verdict-badge {badge_cls}">{_esc(badge_text)}</span>
             </div>

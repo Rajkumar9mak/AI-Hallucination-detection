@@ -86,8 +86,10 @@ def detect_conflicting_passages(chunks: list[dict], max_pairs: int = 5) -> list[
     for i in range(len(candidates)):
         c1 = candidates[i]
         t1 = c1.get("text", "")
-        words1_all = set(re.findall(r"[a-z0-9]+", t1.lower()))
-        toks1 = set(_content_tokens(t1)) - _NEGATION_WORDS
+        # Strip hyphenated technical identifiers like NO-INFO before checking negation polarity
+        t1_clean = re.sub(r"\bno-info\b", "no_info_label", t1, flags=re.IGNORECASE)
+        words1_all = set(re.findall(r"[a-z0-9_]+", t1_clean.lower()))
+        toks1 = set(_content_tokens(t1_clean)) - _NEGATION_WORDS
         nums1 = _numeric_tokens(t1)
 
         for j in range(i + 1, len(candidates)):
@@ -95,20 +97,24 @@ def detect_conflicting_passages(chunks: list[dict], max_pairs: int = 5) -> list[
             if c1.get("chunk_id") == c2.get("chunk_id"):
                 continue
             t2 = c2.get("text", "")
-            words2_all = set(re.findall(r"[a-z0-9]+", t2.lower()))
-            toks2 = set(_content_tokens(t2)) - _NEGATION_WORDS
+            t2_clean = re.sub(r"\bno-info\b", "no_info_label", t2, flags=re.IGNORECASE)
+            words2_all = set(re.findall(r"[a-z0-9_]+", t2_clean.lower()))
+            toks2 = set(_content_tokens(t2_clean)) - _NEGATION_WORDS
             nums2 = _numeric_tokens(t2)
 
+            same_source = bool(c1.get("source_name") and c1.get("source_name") == c2.get("source_name"))
             shared_topic = (toks1 & toks2) - nums1 - nums2
             if len(shared_topic) < 2:
                 continue
 
             overlap_ratio = len(shared_topic) / max(1, min(len(toks1), len(toks2)))
 
-            # Check 1: Polarity asymmetry on high shared topic overlap
+            # Check 1: Polarity asymmetry on high shared topic overlap (stricter within same document)
             neg1 = bool(words1_all & _NEGATION_WORDS)
             neg2 = bool(words2_all & _NEGATION_WORDS)
-            if neg1 != neg2 and (len(shared_topic) >= 3 or overlap_ratio >= 0.45):
+            min_shared = 5 if same_source else 3
+            min_ov = 0.65 if same_source else 0.45
+            if neg1 != neg2 and (len(shared_topic) >= min_shared or overlap_ratio >= min_ov):
                 conflicts.append({
                     "chunk_ids": [c1.get("chunk_id"), c2.get("chunk_id")],
                     "sources": [c1.get("source_name"), c2.get("source_name")],
@@ -120,13 +126,16 @@ def detect_conflicting_passages(chunks: list[dict], max_pairs: int = 5) -> list[
                 })
                 continue
 
-            # Check 2: Exclusive antonym pairs on shared topic
+            # Check 2: Exclusive antonym pairs on shared topic (ensure mutual exclusivity, not taxo discussions mentioning both terms)
             antonym_hit = None
             for left, right in _OPPOSING_PAIRS:
-                if (left in words1_all and right in words2_all) or (right in words1_all and left in words2_all):
+                if (
+                    (left in words1_all and right not in words1_all and right in words2_all and left not in words2_all)
+                    or (right in words1_all and left not in words1_all and left in words2_all and right not in words2_all)
+                ):
                     antonym_hit = (left, right)
                     break
-            if antonym_hit and (len(shared_topic) >= 2 and overlap_ratio >= 0.35):
+            if antonym_hit and (len(shared_topic) >= 3 and overlap_ratio >= 0.35):
                 conflicts.append({
                     "chunk_ids": [c1.get("chunk_id"), c2.get("chunk_id")],
                     "sources": [c1.get("source_name"), c2.get("source_name")],
@@ -142,10 +151,11 @@ def detect_conflicting_passages(chunks: list[dict], max_pairs: int = 5) -> list[
             sents1 = [s.strip() for s in re.split(r"[.!?\n]+", t1) if s.strip()]
             sents2 = [s.strip() for s in re.split(r"[.!?\n]+", t2) if s.strip()]
             matched_num_conflict = False
+            min_sent_shared = 6 if same_source else 4
             for s1 in sents1:
                 st1 = set(_content_tokens(s1)) - _numeric_tokens(s1)
                 sn1 = _numeric_tokens(s1)
-                if not sn1 or len(st1) < 3:
+                if not sn1 or len(st1) < min_sent_shared:
                     continue
                 for s2 in sents2:
                     st2 = set(_content_tokens(s2)) - _numeric_tokens(s2)
@@ -153,7 +163,7 @@ def detect_conflicting_passages(chunks: list[dict], max_pairs: int = 5) -> list[
                     if not sn2:
                         continue
                     shared_sent = st1 & st2
-                    if len(shared_sent) >= 3 and sn1 != sn2 and not sn1.issubset(sn2) and not sn2.issubset(sn1):
+                    if len(shared_sent) >= min_sent_shared and sn1 != sn2 and not sn1.issubset(sn2) and not sn2.issubset(sn1):
                         conflicts.append({
                             "chunk_ids": [c1.get("chunk_id"), c2.get("chunk_id")],
                             "sources": [c1.get("source_name"), c2.get("source_name")],

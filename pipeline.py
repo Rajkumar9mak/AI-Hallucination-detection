@@ -575,6 +575,10 @@ class RAGPipeline:
         risk_calibrator: Optional[dict] = None,
         risk_model_path: Optional[str] = None,
         risk_calibrator_path: Optional[str] = None,
+        source_filter: Optional[list[str]] = None,
+        auto_scope: bool = True,
+        exhaustive_mode: Optional[bool] = None,
+        unsupported_includes_insufficient: bool = True,
     ) -> dict:
         """
         Run the full query pipeline: retrieve -> generate -> verify -> correct -> re-verify.
@@ -659,7 +663,7 @@ class RAGPipeline:
             else self.config.verification.contradiction_threshold
         )
 
-        # 1. Retrieve with structured Phase 3 report
+        # 1. Retrieve with structured Phase 3 report (supports document scoping & exhaustive mode)
         retrieval_report = self._retriever.retrieve_with_report(
             query=query,
             method=method,
@@ -673,13 +677,16 @@ class RAGPipeline:
             reranker_threshold=active_rerank_thresh,
             enable_query_expansion=active_q_exp,
             enable_query_rewriting=active_q_rew,
+            source_filter=source_filter,
+            auto_scope=auto_scope,
+            exhaustive_mode=exhaustive_mode,
         )
         evidence_chunks = retrieval_report["retrieved_chunks"]
         for ch in evidence_chunks:
             ch["retrieved_via"] = "initial"
 
         # 2. Generate answer
-        from generation.answer_generator import generate_answer
+        from generation.answer_generator import format_grounded_response, generate_answer
 
         gen_result = generate_answer(
             query=query,
@@ -724,6 +731,7 @@ class RAGPipeline:
             llm_model_name=active_llm,
             api_key=self.config.llm.api_key,
             enable_five_level=True,
+            unsupported_includes_insufficient=unsupported_includes_insufficient,
         )
 
         # 5. Correction + Final Verification (against complete evidence set)
@@ -950,6 +958,8 @@ class RAGPipeline:
                 "reranker_model": retrieval_report.get("reranker_model"),
                 "reranker_error": retrieval_report.get("reranker_error"),
                 "source_documents": retrieval_report.get("source_documents", []),
+                "source_filter": retrieval_report.get("source_filter", []),
+                "exhaustive_mode": retrieval_report.get("exhaustive_mode", False),
                 "page_numbers": retrieval_report.get("page_numbers", []),
                 "sections": retrieval_report.get("sections", []),
                 "query_processing": retrieval_report.get("query_processing"),
@@ -957,6 +967,26 @@ class RAGPipeline:
             },
             "evidence_pool": complete_evidence_pool,
             "generation": gen_result,
+            "structured_response": format_grounded_response(
+                answer=(
+                    correction_result.get("corrected_answer")
+                    if correction_result
+                    else gen_result.get("answer", "")
+                ),
+                evidence_chunks=complete_evidence_pool,
+                evidence_status=(
+                    ((final_verification or verification_result).get("overall_assessment") or {})
+                    .get("external_3label_summary", {})
+                    .get("overall_label", "UNSUPPORTED")
+                ),
+                is_unrelated=bool(
+                    retrieval_report.get("classification") == "MISSING"
+                    or (
+                        claim_result.get("is_abstention")
+                        and not (correction_result and not correction_result.get("abstained"))
+                    )
+                ),
+            ),
             "claims": claim_result,
             "verification": verification_result,
             "correction": correction_result,
@@ -1023,6 +1053,9 @@ class RAGPipeline:
                 "internal_signals_enabled": active_int_enabled,
                 "internal_signal_model": active_int_model if active_int_enabled else None,
                 "risk_assessment_enabled": active_risk_enabled,
+                "source_filter": retrieval_report.get("source_filter", []),
+                "exhaustive_mode": retrieval_report.get("exhaustive_mode", False),
+                "unsupported_includes_insufficient": unsupported_includes_insufficient,
             },
             "pipeline_latency_ms": pipeline_latency,
         }
