@@ -127,13 +127,37 @@ class RetrievalConfig:
     enable_query_rewriting: bool = os.getenv("ENABLE_QUERY_REWRITING", "false").lower() == "true"
 
 
+def _read_streamlit_secret_api_key() -> Optional[str]:
+    """Safely check st.secrets when running inside Streamlit (e.g. Streamlit Community Cloud)."""
+    try:
+        import sys
+        st = sys.modules.get("streamlit")
+        if st is None:
+            return None
+        secrets = getattr(st, "secrets", None)
+        if secrets is None:
+            return None
+        for key_name in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+            val = secrets.get(key_name)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        return None
+    return None
+
+
 @dataclass
 class LLMConfig:
     """Configuration for LLM answer generation."""
     provider: str = os.getenv("LLM_PROVIDER", "gemini")
     model_name: str = os.getenv("LLM_MODEL", "gemini-2.0-flash")
     api_key: Optional[str] = field(
-        default_factory=lambda: os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or None
+        default_factory=lambda: (
+            os.getenv("GOOGLE_API_KEY")
+            or os.getenv("GEMINI_API_KEY")
+            or _read_streamlit_secret_api_key()
+            or None
+        )
     )
     temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.1"))
     max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "1024"))
@@ -229,15 +253,24 @@ _config: Optional[AppConfig] = None
 
 
 def get_config() -> AppConfig:
-    """Return the application configuration, syncing .env edits cleanly when modified on disk."""
+    """Return the application configuration, syncing .env or st.secrets updates cleanly."""
     global _config
     reloaded = refresh_env_if_modified()
     if _config is None:
         _config = AppConfig()
     elif reloaded:
-        _config.llm.api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or None
+        _config.llm.api_key = (
+            os.getenv("GOOGLE_API_KEY")
+            or os.getenv("GEMINI_API_KEY")
+            or _read_streamlit_secret_api_key()
+            or None
+        )
         if os.getenv("LLM_MODEL"):
             _config.llm.model_name = os.getenv("LLM_MODEL", _config.llm.model_name)
+    elif not _config.llm.api_key:
+        secret_key = _read_streamlit_secret_api_key()
+        if secret_key:
+            _config.llm.api_key = secret_key
     return _config
 
 

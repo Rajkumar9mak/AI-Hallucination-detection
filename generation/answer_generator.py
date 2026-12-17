@@ -56,6 +56,10 @@ _SYNONYM_MAP: dict[str, set[str]] = {
     "max": {"maximum", "highest"},
     "author": {"citation", "correspondence", "by", "university"},
     "authors": {"citation", "correspondence", "by", "university"},
+    "phase": {"phases", "stage", "stages", "step", "steps"},
+    "phases": {"phase", "stage", "stages", "step", "steps"},
+    "stage": {"stages", "phase", "phases", "step", "steps"},
+    "stages": {"stage", "phase", "phases", "step", "steps"},
 }
 
 _STOP_WORDS = {
@@ -66,29 +70,69 @@ _STOP_WORDS = {
 }
 
 
+def _unwrap_pdf_prose(text: str) -> str:
+    """
+    Rejoin soft line-wraps and hyphenations from PDF chunks into fluent prose
+    while preserving paragraph breaks, table blocks, and bullet lines.
+    """
+    if not text:
+        return ""
+    cleaned = re.sub(r"-\s*\n\s*", "", text)
+    paragraphs = re.split(r"\n\s*\n", cleaned)
+    unwrapped_paras: list[str] = []
+    for para in paragraphs:
+        p = para.strip()
+        if not p:
+            continue
+        lines = [ln.strip() for ln in p.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        # Keep tables and bulleted/numbered lists line-delimited
+        if p.startswith("[Table") or any("|" in ln for ln in lines[:2]):
+            unwrapped_paras.append("\n".join(lines))
+            continue
+        joined_lines: list[str] = []
+        for ln in lines:
+            if re.match(r"^(?:[-*•]|\d+[.)])\s+", ln):
+                joined_lines.append(ln)
+            elif joined_lines and not re.match(r"^(?:[-*•]|\d+[.)])\s+", joined_lines[-1]):
+                joined_lines[-1] = f"{joined_lines[-1]} {ln}"
+            else:
+                joined_lines.append(ln)
+        unwrapped_paras.append("\n".join(joined_lines))
+    return "\n\n".join(unwrapped_paras)
+
+
 def _extract_candidates(text: str, page_number: int = 1, source_name: str = "Document") -> list[tuple[str, int, str]]:
-    """Extract domain-independent factual sentences and structured key-value lines from a chunk."""
+    """Extract clean, complete domain-independent factual sentences and structured lines."""
     candidates: list[tuple[str, int, str]] = []
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    unwrapped = _unwrap_pdf_prose(text)
+    lines = [line.strip() for line in unwrapped.splitlines() if line.strip()]
 
     for i, line in enumerate(lines):
         if len(line) < 4:
             continue
-
         # Pair short label-like header lines with an immediately following value line
         if ":" in line and line.endswith(":") and i + 1 < len(lines) and len(line) <= 60:
             next_line = lines[i + 1]
             if len(next_line) >= 2 and not next_line.endswith(":"):
                 candidates.append((f"{line} {next_line}", page_number, source_name))
-
-        if len(line) > 15:
+        if "|" in line and len(line) > 15:
             candidates.append((line, page_number, source_name))
 
-    # Sentence splitting for multi-sentence lines
-    for line in lines:
-        for s in re.split(r"(?<=[.!?])\s+", line):
-            s_clean = s.strip()
-            if len(s_clean) > 15 and not any(s_clean == c[0] for c in candidates):
+    # Extract complete sentences from unwrapped paragraphs (filtering cut-off leading fragments)
+    for para in lines:
+        if "|" in para:
+            continue
+        sents = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"•-])", para)
+        for s in sents:
+            s_clean = re.sub(r"\s+", " ", s).strip()
+            if len(s_clean) < 22:
+                continue
+            # Discard obvious mid-sentence cutoffs that start lowercase unless numeric/parenthetical
+            if s_clean[0].islower():
+                continue
+            if not any(s_clean == c[0] for c in candidates):
                 candidates.append((s_clean, page_number, source_name))
 
     return candidates
@@ -205,21 +249,26 @@ def _extractive_answer_fallback(query: str, evidence_chunks: list[dict]) -> str:
 
     parts: list[str] = []
     for text_part, p_num, src_name in chosen:
-        if not text_part.endswith((".", "!", "?")):
-            text_part += "."
-        parts.append(f"{text_part} [{src_name}, Page {p_num}].")
+        clean_part = text_part.strip()
+        if clean_part.endswith((".", "!", "?")):
+            stem = clean_part[:-1].rstrip()
+            punct = clean_part[-1]
+            parts.append(f"{stem} [{src_name}, Page {p_num}]{punct}")
+        else:
+            parts.append(f"{clean_part} [{src_name}, Page {p_num}].")
 
     return " ".join(parts)
 
 
-_GENERATION_PROMPT = """You are a rigorous PDF-grounded assistant that answers questions strictly and exclusively from the provided evidence excerpts. Follow ALL rules below:
+_GENERATION_PROMPT = """You are a clear, helpful ChatGPT-style assistant that answers questions strictly and exclusively from the provided PDF evidence excerpts. Follow ALL rules below:
 
-1. Answer using ONLY facts explicitly present in EVIDENCE. Do NOT rely on prior model memory or external knowledge.
-2. Distinguish between separate Source documents: never blend facts from two different PDFs into one claim without identifying each source.
-3. If the user asks specifically about one PDF, prioritize and answer strictly from that document's excerpts.
-4. If the evidence is partial, ambiguous, or missing required details, explicitly state what is missing instead of guessing or fabricating numbers, dates, names, or citations.
-5. If the question is outside the uploaded PDFs, reply: "This question is not supported by the uploaded PDF documents."
-6. Include exact source and page references (e.g., [filename, Page X]) for factual claims. Never invent page numbers, section titles, chunk IDs, or URLs.
+1. Write a natural, well-structured, direct answer (using clear prose or bullet points when listing phases, steps, or items) grounded ONLY in facts explicitly present in EVIDENCE. Do NOT use prior training memory or external knowledge.
+2. Never output broken sentence fragments. Synthesize full, readable sentences cleanly.
+3. Distinguish between separate Source documents: never blend facts from two different PDFs into one claim without identifying each source.
+4. If the user asks specifically about one PDF, prioritize and answer strictly from that document's excerpts.
+5. If the evidence is partial, ambiguous, or missing required details, explicitly state what is missing instead of guessing or fabricating numbers, dates, names, or citations.
+6. If the question is outside the uploaded PDFs, reply: "This question is not supported by the uploaded PDF documents."
+7. Cite exact source and page references (e.g., [filename, Page X]) for factual claims. Never invent page numbers, section titles, chunk IDs, or URLs.
 
 EVIDENCE:
 {context}
@@ -227,7 +276,7 @@ EVIDENCE:
 QUESTION:
 {query}
 
-ANSWER (based strictly and exclusively on the evidence above):"""
+ANSWER (clear, fluent, and based strictly on the evidence above):"""
 
 
 def format_grounded_response(

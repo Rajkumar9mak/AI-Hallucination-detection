@@ -15,6 +15,11 @@ def _esc(val: object) -> str:
     return html.escape(str(val)) if val is not None else ""
 
 
+def _html_block(raw_html: str) -> str:
+    """Strip per-line indentation so CommonMark never renders HTML tags as <pre><code> blocks."""
+    return "\n".join(ln.strip() for ln in raw_html.splitlines() if ln.strip())
+
+
 def render_verification_summary(
     summary: dict,
     latency_ms: float = 0,
@@ -54,7 +59,25 @@ def render_verification_summary(
 
     gr_text = f"{grounding_rate:.0f}%" if total_claims > 0 and verification_status != "error" else "N/A"
 
-    st.markdown(f"""
+    ext_3 = (overall_assessment or {}).get("external_3label_summary") or {}
+    ext_3_html = ""
+    if ext_3:
+        ext_3_html = (
+            f'<div style="margin-top: 4px; font-size: 11.5px; color: #D4D4D8;">'
+            f'3-Label Classification: <b>{_esc(ext_3.get("overall_label", "N/A"))}</b> '
+            f'(Supported: {ext_3.get("supported", 0)} • '
+            f'Unsupported: {ext_3.get("unsupported", 0)} '
+            f'[Contradicted: {ext_3.get("unsupported_breakdown", {}).get("contradicted", 0)}, '
+            f'Not Established: {ext_3.get("unsupported_breakdown", {}).get("not_established", 0)}] • '
+            f'Neutral: {ext_3.get("neutral", 0)})</div>'
+        )
+    unver_html = (
+        f'<span style="font-size: 12.5px; color: #F16B6B; font-weight: 600;">⛔ {unverified_err} Error</span>'
+        if unverified_err
+        else ""
+    )
+
+    st.markdown(_html_block(f"""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 14px; padding: 14px 18px; margin: 10px 0 14px 0; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);">
         <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
             <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
@@ -64,19 +87,19 @@ def render_verification_summary(
                 <span style="font-size: 12.5px; color: #55C991; font-weight: 600;">✅ {supported}</span>
                 <span style="font-size: 12.5px; color: #F16B6B; font-weight: 600;">❌ {contradicted}</span>
                 <span style="font-size: 12.5px; color: #F2B94B; font-weight: 600;">⚠️ {insufficient}</span>
-                {f'<span style="font-size: 12.5px; color: #F16B6B; font-weight: 600;">⛔ {unverified_err} Error</span>' if unverified_err else ''}
+                {unver_html}
             </div>
             <div style="font-size: 12.5px; color: #A1A1AA;">
                 Grounding: <b style="color: #FFFFFF;">{gr_text}</b>
             </div>
         </div>
         <div style="margin-top: 8px; font-size: 12.5px; color: #D4D4D8;">{_esc(detail)}</div>
-        {f'''<div style="margin-top: 4px; font-size: 11.5px; color: #D4D4D8;">3-Label Classification: <b>{_esc((overall_assessment or {}).get("external_3label_summary", {}).get("overall_label", "N/A"))}</b> (Supported: {(overall_assessment or {}).get("external_3label_summary", {}).get("supported", 0)} • Unsupported: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported", 0)} [Contradicted: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported_breakdown", {}).get("contradicted", 0)}, Not Established: {(overall_assessment or {}).get("external_3label_summary", {}).get("unsupported_breakdown", {}).get("not_established", 0)}] • Neutral: {(overall_assessment or {}).get("external_3label_summary", {}).get("neutral", 0)})</div>''' if (overall_assessment or {}).get("external_3label_summary") else ''}
+        {ext_3_html}
         <div style="margin-top: 6px; font-size: 11.5px; color: #A1A1AA; display: flex; flex-wrap: wrap; gap: 12px;">
             <span>Verifier: {verifier_tag}</span>
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     if errors:
         st.error("Verification Error: " + " | ".join(sanitize_error_message(e) for e in errors))
@@ -155,10 +178,10 @@ def render_claim_card(item: dict, display_num: int):
         ev0 = evidence[0]
         top_ev_cite = (
             f" • Source: {_esc(ev0.get('source_name', 'Unknown'))} "
-            f"(p.{_esc(ev0.get('page_number', '?'))}, `{_esc(ev0.get('chunk_id', '?'))}`)"
+            f"(p.{_esc(ev0.get('page_number', '?'))}, <code>{_esc(ev0.get('chunk_id', '?'))}</code>)"
         )
 
-    st.markdown(f"""
+    st.markdown(_html_block(f"""
     <div class="claim-card-container" style="border-left: 4px solid {border_color}; margin-bottom: 10px;">
         <div class="claim-header">
             <div>
@@ -175,7 +198,7 @@ def render_claim_card(item: dict, display_num: int):
         <div style="font-size: 11.5px; color: #A1A1AA; margin-top: 6px;">{verifier_str}{top_ev_cite}</div>
         {note_html}
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     if evidence:
         with st.expander(f"🔍 Evidence Considered for {claim_id.upper()} ({len(evidence)} chunk(s))", expanded=False):
@@ -188,12 +211,12 @@ def render_claim_card(item: dict, display_num: int):
                 scores = ev.get("nli_scores", {})
 
                 decision_txt = "Fallback Overlap" if is_fallback else f"NLI: {nli_label.upper()}"
-                st.markdown(f"""
+                st.markdown(_html_block(f"""
                 <div class="evidence-box">
                     <span class="evidence-citation">Source: {_esc(src)} (Page {_esc(page)}) • Chunk: {_esc(cid)} • Via: {_esc(via)} • {_esc(decision_txt)}</span>
                     <div style="font-size: 13px; color: #FFFFFF; line-height: 1.5;">{_esc(ev.get('text', ''))}</div>
                 </div>
-                """, unsafe_allow_html=True)
+                """), unsafe_allow_html=True)
                 if scores and not is_fallback and not unverified:
                     entail = scores.get("entailment", 0.0) * 100
                     contrad = scores.get("contradiction", 0.0) * 100
@@ -233,7 +256,7 @@ def render_correction_delta(
     ev_used = correction.get("evidence_used") or []
     add_ev = correction.get("additional_evidence") or []
 
-    st.markdown(f"""
+    st.markdown(_html_block(f"""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 14px; padding: 16px 20px; margin: 14px 0; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);">
         <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
             <div style="display: flex; align-items: center; gap: 8px;">
@@ -248,7 +271,7 @@ def render_correction_delta(
             ({delta_gr:+.0f}% when factual claims remain) • Evidence pool: <b>{len(ev_used)}</b> chunk(s) ({len(add_ev)} from re-retrieval)
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     with st.expander("📄 Compare Initial vs Corrected Answer", expanded=False):
         col_orig, col_corr = st.columns(2)
@@ -267,14 +290,14 @@ def render_correction_delta(
                 verdict = act.get("verdict", "problematic")
                 claim = act.get("claim_text", "")
                 reason = act.get("reason", "")
-                st.markdown(f"""
+                st.markdown(_html_block(f"""
                 <div style="background: #171215; border: 1px solid #303035; border-radius: 10px; padding: 12px 16px; margin-bottom: 8px;">
                     <span style="background: rgba(230, 57, 50, 0.15); color: #FFAAA8; border: 1px solid rgba(230, 57, 50, 0.35); font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px;">{_esc(action_type.upper())}</span>
                     <span style="font-size: 12px; color: #A1A1AA; margin-left: 6px;">Triggered by: <b style="color: #FFFFFF;">{_esc(verdict)}</b></span>
                     <div style="font-size: 13px; font-weight: 600; color: #FFFFFF; margin-top: 6px;">"{_esc(claim)}"</div>
                     <div style="font-size: 12px; color: #A1A1AA; margin-top: 2px;">Reason: {_esc(reason)}</div>
                 </div>
-                """, unsafe_allow_html=True)
+                """), unsafe_allow_html=True)
 
     if final_verification:
         fv_verdicts = final_verification.get("verdicts", [])

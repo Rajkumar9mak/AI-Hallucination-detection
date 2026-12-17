@@ -86,6 +86,25 @@ def reset_gemini_cache() -> None:
     _legacy_model_cache.clear()
 
 
+def _get_streamlit_secret_key() -> Optional[str]:
+    """Read GOOGLE_API_KEY / GEMINI_API_KEY from st.secrets if Streamlit is active."""
+    try:
+        import sys
+        st = sys.modules.get("streamlit")
+        if st is None:
+            return None
+        secrets = getattr(st, "secrets", None)
+        if secrets is None:
+            return None
+        for k in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+            val = secrets.get(k)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        return None
+    return None
+
+
 def call_gemini_text(
     prompt: str,
     model_name: str = "gemini-2.0-flash",
@@ -106,7 +125,7 @@ def call_gemini_text(
     resolved_key = (
         api_key
         if api_key is not None
-        else (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))
+        else (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or _get_streamlit_secret_key())
     )
     if not is_valid_api_key(resolved_key):
         return {

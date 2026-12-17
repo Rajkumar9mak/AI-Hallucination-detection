@@ -200,9 +200,8 @@ def _split_compound_sentence(sentence: str) -> list[str]:
     # Split on semicolons, contrastive/parallel conjunctions before new subjects/clauses
     clause_split_re = re.compile(
         r"\s*;\s*"
-        r"|,\s+(?:and|while|whereas|but)\s+(?=[A-Z0-9]|it\b|they\b|its\b|their\b|he\b|she\b|the\b|there\b)"
-        r"|\s+(?:and|while|whereas|but)\s+(?=(?:[A-Z][a-z]+|it\b|its\b|they\b|the\b|there\b|\d+))",
-        re.IGNORECASE,
+        r"|,\s+(?:and|while|whereas|but|AND|WHILE|WHEREAS|BUT)\s+(?=[A-Z0-9]|(?:it|they|its|their|he|she|the|there)\b)"
+        r"|\s+(?:while|whereas|but)\s+(?=[A-Z][a-z]+|(?:it|its|they|the|there)\b|\d+)",
     )
     parts = [p.strip() for p in clause_split_re.split(sentence) if p and p.strip()]
     if len(parts) <= 1:
