@@ -11,6 +11,7 @@ import hashlib
 import io
 import logging
 import re
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -212,13 +213,216 @@ def _extract_pdf_column_tables(text: str) -> tuple[str, list[dict]]:
     return text, tables
 
 
+def _order_pymupdf_blocks_reading_order(blocks: list[tuple], page_width: float) -> str:
+    """
+    Order PyMuPDF text blocks into natural reading order, handling both
+    single-column pages and two-column academic papers cleanly.
+
+    Full-width blocks (titles, abstracts, wide figures/tables, banners) act as
+    horizontal separators; within each band between full-width blocks, left-column
+    blocks are emitted top-to-bottom before right-column blocks when two columns
+    actually co-exist in that band.
+    """
+    text_blocks = [
+        b for b in blocks
+        if len(b) >= 5 and (len(b) < 7 or b[6] == 0) and str(b[4]).strip()
+    ]
+    if not text_blocks:
+        return ""
+
+    mid = page_width * 0.5
+    # Identify wide blocks spanning across the vertical midline
+    def _is_wide(b: tuple) -> bool:
+        return (b[0] < mid * 0.80 and b[2] > mid * 1.20) or ((b[2] - b[0]) > page_width * 0.62)
+
+    sorted_y = sorted(text_blocks, key=lambda b: (round(b[1], 1), round(b[0], 1)))
+    bands: list[list[tuple]] = []
+    current_band: list[tuple] = []
+
+    for blk in sorted_y:
+        if _is_wide(blk):
+            if current_band:
+                bands.append(current_band)
+                current_band = []
+            bands.append([blk])
+        else:
+            current_band.append(blk)
+    if current_band:
+        bands.append(current_band)
+
+    ordered_texts: list[str] = []
+    for band in bands:
+        if len(band) == 1:
+            ordered_texts.append(str(band[0][4]).strip())
+            continue
+        left_col = [b for b in band if ((b[0] + b[2]) * 0.5) < mid]
+        right_col = [b for b in band if ((b[0] + b[2]) * 0.5) >= mid]
+        if left_col and right_col:
+            # Verify genuine vertical overlap between columns so narrow staggered single-col blocks stay y-sorted
+            l_top, l_bot = min(b[1] for b in left_col), max(b[3] for b in left_col)
+            r_top, r_bot = min(b[1] for b in right_col), max(b[3] for b in right_col)
+            if min(l_bot, r_bot) > max(l_top, r_top) + 10.0:
+                left_sorted = sorted(left_col, key=lambda b: (b[1], b[0]))
+                right_sorted = sorted(right_col, key=lambda b: (b[1], b[0]))
+                for b in left_sorted + right_sorted:
+                    ordered_texts.append(str(b[4]).strip())
+                continue
+        for b in sorted(band, key=lambda b: (b[1], b[0])):
+            ordered_texts.append(str(b[4]).strip())
+
+    return "\n\n".join(t for t in ordered_texts if t)
+
+
+def _extract_pymupdf_boxed_tables(page) -> list[dict]:
+    """Extract structured tables detected via PyMuPDF geometric table finding."""
+    tables: list[dict] = []
+    try:
+        finder = page.find_tables()
+        for tbl in getattr(finder, "tables", []) or []:
+            raw_rows = tbl.extract() or []
+            norm_rows: list[list[str]] = []
+            for row in raw_rows:
+                cleaned_cells = [re.sub(r"\s+", " ", (c or "").strip()) for c in row]
+                if any(cleaned_cells):
+                    norm_rows.append(cleaned_cells)
+            if len(norm_rows) >= 2:
+                table_text = "\n".join(" | ".join(r) for r in norm_rows)
+                tables.append({
+                    "row_count": len(norm_rows),
+                    "headers": norm_rows[0],
+                    "text": table_text,
+                })
+    except Exception as exc:
+        logger.debug("PyMuPDF find_tables failed cleanly: %s", exc)
+    return tables
+
+
+def _try_ocr_pymupdf_page(page, page_num: int, source_name: str) -> tuple[str, Optional[str]]:
+    """
+    Attempt OCR on a low-text PDF page ONLY when pytesseract and the tesseract
+    binary are both genuinely installed. Never fabricates OCR output.
+    """
+    if shutil.which("tesseract") is None:
+        return "", (
+            f"{source_name} page {page_num}: insufficient extractable text (scanned/image page); "
+            "OCR skipped because local 'tesseract' binary is unavailable."
+        )
+    try:
+        import importlib
+        pytesseract = importlib.import_module("pytesseract")
+        from PIL import Image
+        pix = page.get_pixmap(dpi=200)
+        img = Image.open(io.BytesIO(pix.tobytes("png")))
+        ocr_text = (pytesseract.image_to_string(img) or "").strip()
+        if ocr_text:
+            return ocr_text, f"{source_name} page {page_num}: text extracted via OCR fallback."
+        return "", f"{source_name} page {page_num}: OCR attempted but produced no text."
+    except Exception as exc:
+        return "", f"{source_name} page {page_num}: OCR failed ({type(exc).__name__}: {exc})."
+
+
 def load_pdf(file_path: Path) -> list[dict]:
     """
-    Extract text from a PDF file, one entry per page with section & table metadata.
+    Extract text from a PDF file, one entry per page with layout-aware
+    multi-column ordering, table extraction, section metadata, and honest
+    scanned-page / OCR reporting.
 
-    Supports both 'pypdf' and 'PyPDF2' libraries.
+    Prefers PyMuPDF (``pymupdf``) for superior multi-column & table extraction
+    and falls back to ``pypdf`` / ``PyPDF2`` when unavailable.
     """
     _validate_file(file_path)
+
+    content_hash = compute_content_hash(file_path)
+    document_id = compute_document_id(file_path.name, content_hash)
+
+    pages: list[dict] = []
+    last_section: Optional[str] = None
+
+    try:
+        import pymupdf
+        doc = pymupdf.open(str(file_path))
+        total_pdf_pages = len(doc)
+        try:
+            for i, page in enumerate(doc):
+                page_num = i + 1
+                blocks = page.get_text("blocks") or []
+                raw_text = _order_pymupdf_blocks_reading_order(blocks, float(page.rect.width))
+                if not raw_text.strip():
+                    raw_text = (page.get_text("text", sort=True) or "").strip()
+
+                boxed_tables = _extract_pymupdf_boxed_tables(page)
+                page_warning: Optional[str] = None
+                ocr_applied = False
+
+                if len(raw_text.strip()) < 40:
+                    has_images = bool(page.get_images())
+                    ocr_text, ocr_msg = _try_ocr_pymupdf_page(page, page_num, file_path.name)
+                    if ocr_text:
+                        raw_text = ocr_text
+                        ocr_applied = True
+                    if ocr_msg and (has_images or not raw_text.strip()):
+                        page_warning = ocr_msg
+                        logger.warning(ocr_msg)
+
+                if raw_text and raw_text.strip():
+                    text, col_tables = _extract_pdf_column_tables(raw_text)
+                    all_tables = boxed_tables + col_tables
+                    if boxed_tables:
+                        extra_table_blocks: list[str] = []
+                        norm_body = re.sub(r"\s+", " ", text).lower()
+                        for bt in boxed_tables:
+                            first_hdr = " ".join(bt["headers"][:2]).strip().lower()
+                            if first_hdr and first_hdr not in norm_body:
+                                extra_table_blocks.append(f"[Table]\n{bt['text']}")
+                            elif "[Table]" not in text:
+                                extra_table_blocks.append(f"[Table]\n{bt['text']}")
+                        if extra_table_blocks:
+                            text = text + "\n\n" + "\n\n".join(extra_table_blocks)
+
+                    headings, first_sec = detect_headings_and_sections(text, is_markdown=False)
+                    section = first_sec or last_section
+                    if headings:
+                        last_section = headings[-1]["title"]
+                    page_entry = {
+                        "text": text,
+                        "page_number": page_num,
+                        "total_pages": total_pdf_pages,
+                        "source_name": file_path.name,
+                        "document_id": document_id,
+                        "content_hash": content_hash,
+                        "file_format": ".pdf",
+                        "section": section,
+                        "headings": headings,
+                        "tables": all_tables,
+                        "ocr_applied": ocr_applied,
+                    }
+                    if page_warning:
+                        page_entry["extraction_warning"] = page_warning
+                    pages.append(page_entry)
+                elif page_warning:
+                    pages.append({
+                        "text": f"[Extraction Warning — Page {page_num}: {page_warning}]",
+                        "page_number": page_num,
+                        "total_pages": total_pdf_pages,
+                        "source_name": file_path.name,
+                        "document_id": document_id,
+                        "content_hash": content_hash,
+                        "file_format": ".pdf",
+                        "section": last_section,
+                        "headings": [],
+                        "tables": [],
+                        "ocr_applied": False,
+                        "is_scanned_placeholder": True,
+                        "extraction_warning": page_warning,
+                    })
+        finally:
+            doc.close()
+
+        if not pages:
+            logger.warning("No text extracted from PDF: %s", file_path.name)
+        return pages
+    except ImportError:
+        pass
 
     try:
         from pypdf import PdfReader
@@ -228,15 +432,10 @@ def load_pdf(file_path: Path) -> list[dict]:
             pypdf2 = importlib.import_module("PyPDF2")
             PdfReader = pypdf2.PdfReader
         except ImportError:
-            raise ImportError("Neither 'pypdf' nor 'PyPDF2' is installed. Please install pypdf.")
-
-    content_hash = compute_content_hash(file_path)
-    document_id = compute_document_id(file_path.name, content_hash)
+            raise ImportError("Neither 'pymupdf', 'pypdf', nor 'PyPDF2' is installed.")
 
     reader = PdfReader(str(file_path))
-    pages: list[dict] = []
-    last_section: Optional[str] = None
-
+    total_pdf_pages = len(reader.pages)
     for i, page in enumerate(reader.pages):
         raw_text = page.extract_text()
         if raw_text and raw_text.strip():
@@ -248,6 +447,7 @@ def load_pdf(file_path: Path) -> list[dict]:
             pages.append({
                 "text": text,
                 "page_number": i + 1,
+                "total_pages": total_pdf_pages,
                 "source_name": file_path.name,
                 "document_id": document_id,
                 "content_hash": content_hash,
@@ -255,6 +455,7 @@ def load_pdf(file_path: Path) -> list[dict]:
                 "section": section,
                 "headings": headings,
                 "tables": tables,
+                "ocr_applied": False,
             })
     if not pages:
         logger.warning("No text extracted from PDF: %s", file_path.name)
@@ -592,6 +793,10 @@ def load_directory_with_report(
                 continue
 
             seen_hashes.setdefault(content_hash, file_path.name)
+            for pg in pages:
+                w = pg.get("extraction_warning")
+                if w and w not in warnings:
+                    warnings.append(w)
             all_pages.extend(pages)
             files_loaded.append(file_path.name)
         except Exception as e:

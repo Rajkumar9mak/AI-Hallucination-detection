@@ -294,15 +294,18 @@ def _legacy_sliding_window_chunk_text(
                 "document_id": doc_id,
                 "source_name": source_name,
                 "page_number": page_number,
+                "page_range": str(page_number) if page_number is not None else None,
                 "section": section,
                 "text": chunk_text_content,
                 "metadata": {
                     "chunk_index": chunk_index,
+                    "total_document_chunks": 0,  # Finalized below / in chunk_pages
                     "char_start": char_start,
                     "char_end": char_end,
                     "chunk_size": chunk_size,
                     "chunk_overlap": chunk_overlap,
                     "section": section,
+                    "page_range": str(page_number) if page_number is not None else None,
                     "chunk_type": "prose",
                     "chunking_strategy": "sliding_window",
                 },
@@ -318,6 +321,10 @@ def _legacy_sliding_window_chunk_text(
         if next_start <= start:
             next_start = start + 1
         start = next_start
+    total_c = len(chunks)
+    for ch in chunks:
+        ch["total_document_chunks"] = total_c
+        ch["metadata"]["total_document_chunks"] = total_c
     return chunks
 
 
@@ -453,29 +460,38 @@ def chunk_text(
         packed = overlapped
 
     chunks: list[dict] = []
+    page_range_val = str(page_number) if page_number is not None else None
     for chunk_index, item in enumerate(packed):
         chunk_text_content = item["text"].strip()
         if not chunk_text_content:
             continue
-        chunk_id = _generate_chunk_id(doc_id, chunk_index, page_number)
+        chunk_id = _generate_chunk_id(doc_id, len(chunks), page_number)
         chunks.append({
             "chunk_id": chunk_id,
             "document_id": doc_id,
             "source_name": source_name,
             "page_number": page_number,
+            "page_range": page_range_val,
             "section": item.get("section"),
             "text": chunk_text_content,
             "metadata": {
-                "chunk_index": chunk_index,
+                "chunk_index": len(chunks),
+                "total_document_chunks": 0,  # Finalized below and across full doc in chunk_pages
                 "char_start": item["char_start"],
                 "char_end": item["char_end"],
                 "chunk_size": chunk_size,
                 "chunk_overlap": chunk_overlap,
                 "section": item.get("section"),
+                "page_range": page_range_val,
                 "chunk_type": item.get("chunk_type", "prose"),
                 "chunking_strategy": "structure_aware",
             },
         })
+
+    total_c = len(chunks)
+    for ch in chunks:
+        ch["total_document_chunks"] = total_c
+        ch["metadata"]["total_document_chunks"] = total_c
 
     logger.debug(
         "Created %d structure-aware chunk(s) from %s (page %s), chunk_size=%d, overlap=%d",
@@ -494,7 +510,7 @@ def chunk_pages(
     Chunk a list of page dicts (from document loaders/cleaning).
 
     Each page is chunked independently while preserving document_id, source_name,
-    page_number, section, and character offsets.
+    page_number, page_range, section, character offsets, and total_document_chunks.
     """
     all_chunks: list[dict] = []
 
@@ -517,8 +533,86 @@ def chunk_pages(
         )
         all_chunks.extend(page_chunks)
 
+    doc_buckets: dict[str, list[dict]] = {}
+    for ch in all_chunks:
+        doc_key = str(ch.get("document_id") or ch.get("source_name") or "unknown")
+        doc_buckets.setdefault(doc_key, []).append(ch)
+    for doc_chunks in doc_buckets.values():
+        doc_total = len(doc_chunks)
+        for doc_idx, ch in enumerate(doc_chunks):
+            ch["total_document_chunks"] = doc_total
+            ch["document_chunk_index"] = doc_idx
+            ch["metadata"]["total_document_chunks"] = doc_total
+            ch["metadata"]["document_chunk_index"] = doc_idx
+
     logger.info(
         "Chunked %d page(s) into %d chunk(s) (size=%d, overlap=%d, strategy=%s)",
         len(pages), len(all_chunks), chunk_size, chunk_overlap, strategy,
     )
     return all_chunks
+
+
+def validate_document_chunking(pages: list[dict], chunks: list[dict]) -> dict:
+    """
+    Validate lossless page coverage, offset accuracy, and final-chunk completeness.
+
+    Returns a diagnostic dict with ``is_valid``, ``pages_checked``,
+    ``missing_pages``, ``offset_errors``, and ``coverage_gaps``.
+    """
+    chunks_by_page: dict[tuple[str, Optional[int]], list[dict]] = {}
+    for ch in chunks:
+        key = (str(ch.get("source_name", "unknown")), ch.get("page_number"))
+        chunks_by_page.setdefault(key, []).append(ch)
+
+    missing_pages: list[dict] = []
+    offset_errors: list[str] = []
+    coverage_gaps: list[str] = []
+    pages_checked = 0
+
+    for page in pages:
+        text = page.get("text", "")
+        if not text or not text.strip():
+            continue
+        pages_checked += 1
+        src = str(page.get("source_name", "unknown"))
+        pg = page.get("page_number")
+        p_chunks = chunks_by_page.get((src, pg), [])
+        if not p_chunks:
+            missing_pages.append({"source_name": src, "page_number": pg})
+            continue
+
+        spans: list[tuple[int, int]] = []
+        n = len(text)
+        for ch in p_chunks:
+            meta = ch.get("metadata") or {}
+            cs = meta.get("char_start")
+            ce = meta.get("char_end")
+            if not isinstance(cs, int) or not isinstance(ce, int) or cs < 0 or ce > n or cs >= ce:
+                offset_errors.append(f"{src} p.{pg} {ch.get('chunk_id')}: invalid span ({cs}, {ce}) for len={n}")
+            else:
+                spans.append((cs, ce))
+
+        if spans:
+            spans.sort()
+            first_non_ws = len(text) - len(text.lstrip())
+            last_non_ws = len(text.rstrip())
+            if spans[0][0] > first_non_ws and text[first_non_ws:spans[0][0]].strip():
+                coverage_gaps.append(f"{src} p.{pg}: uncovered prefix [{first_non_ws}:{spans[0][0]}]")
+            max_end = spans[0][1]
+            for s, e in spans[1:]:
+                if s > max_end and text[max_end:s].strip():
+                    coverage_gaps.append(f"{src} p.{pg}: gap [{max_end}:{s}]")
+                if e > max_end:
+                    max_end = e
+            if max_end < last_non_ws and text[max_end:last_non_ws].strip():
+                coverage_gaps.append(f"{src} p.{pg}: uncovered suffix [{max_end}:{last_non_ws}]")
+
+    is_valid = not missing_pages and not offset_errors and not coverage_gaps
+    return {
+        "is_valid": is_valid,
+        "pages_checked": pages_checked,
+        "total_chunks": len(chunks),
+        "missing_pages": missing_pages,
+        "offset_errors": offset_errors,
+        "coverage_gaps": coverage_gaps,
+    }
