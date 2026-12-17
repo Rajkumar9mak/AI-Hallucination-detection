@@ -62,11 +62,12 @@ def _split_long_text_units(
 
     start = 0
     step_min = max(1, max_len - overlap)
+    lookback = max(min(20, max_len // 2), int(max_len * 0.25))
     while start < n:
         end = min(n, start + max_len)
         if end < n:
-            # Look back within 25% of max_len for sentence break, else space
-            window_floor = max(start + 1, end - max(20, int(max_len * 0.25)))
+            # Look back within bounded window for sentence break, else space/whitespace
+            window_floor = max(start + 1, end - lookback)
             best_sentence = -1
             for idx in range(end, window_floor - 1, -1):
                 if text[idx - 1] in ".!?\n":
@@ -75,32 +76,37 @@ def _split_long_text_units(
             if best_sentence > start:
                 end = best_sentence
             else:
-                space_pos = text.rfind(" ", window_floor, end)
+                space_pos = max(text.rfind(" ", window_floor, end), text.rfind("\t", window_floor, end))
                 if space_pos > start:
                     end = space_pos
 
-        seg = text[start:end].strip()
+        raw_slice = text[start:end]
+        seg = raw_slice.strip()
         if seg:
-            lead_trim = len(text[start:end]) - len(text[start:end].lstrip())
+            lead_trim = len(raw_slice) - len(raw_slice.lstrip())
+            trail_trim = len(raw_slice) - len(raw_slice.rstrip())
             seg_start = base_offset + start + lead_trim
+            seg_end = base_offset + end - trail_trim
             units.append({
                 "text": seg,
                 "char_start": seg_start,
-                "char_end": seg_start + len(seg),
+                "char_end": seg_end,
             })
 
         if end >= n:
             break
 
-        next_start = max(start + 1, end - overlap)
-        # Align overlap start forward to a clean word boundary if possible
-        if overlap > 0 and next_start < end and next_start > 0 and text[next_start - 1] not in " \n":
+        next_start = end - overlap
+        # Align overlap start forward to a clean word boundary without skipping past `end`
+        if overlap > 0 and start < next_start < end and text[next_start - 1] not in " \t\n":
             ws = text.find(" ", next_start, end)
             if ws != -1 and (end - ws) >= max(10, overlap // 3):
                 next_start = ws + 1
-        # Avoid stalling
+        # Forward-progress guard (never exceed `end` and always advance past `start`)
         if next_start <= start:
-            next_start = start + step_min
+            next_start = min(end, start + step_min)
+        if next_start <= start:
+            next_start = start + 1
         start = next_start
 
     return units
@@ -259,24 +265,30 @@ def _legacy_sliding_window_chunk_text(
     """Legacy character sliding-window chunker kept for fallback comparison."""
     doc_id = document_id or _generate_document_id(source_name)
     chunks: list[dict] = []
-    step = chunk_size - chunk_overlap
+    n = len(text)
+    step_fallback = max(1, chunk_size - chunk_overlap)
     start = 0
     chunk_index = 0
 
-    while start < len(text):
-        end = start + chunk_size
-        if end < len(text):
-            search_start = end - int(chunk_size * 0.2)
+    while start < n:
+        end = min(n, start + chunk_size)
+        if end < n:
+            search_start = max(start + 1, end - int(chunk_size * 0.2))
             best_break = -1
-            for i in range(end, max(search_start, start), -1):
-                if i < len(text) and text[i - 1] in ".!?\n":
+            for i in range(end, search_start - 1, -1):
+                if text[i - 1] in ".!?\n":
                     best_break = i
                     break
             if best_break > start:
                 end = best_break
 
-        chunk_text_content = text[start:end].strip()
+        raw_slice = text[start:end]
+        chunk_text_content = raw_slice.strip()
         if chunk_text_content:
+            lead_trim = len(raw_slice) - len(raw_slice.lstrip())
+            trail_trim = len(raw_slice) - len(raw_slice.rstrip())
+            char_start = start + lead_trim
+            char_end = end - trail_trim
             chunks.append({
                 "chunk_id": _generate_chunk_id(doc_id, chunk_index, page_number),
                 "document_id": doc_id,
@@ -286,8 +298,8 @@ def _legacy_sliding_window_chunk_text(
                 "text": chunk_text_content,
                 "metadata": {
                     "chunk_index": chunk_index,
-                    "char_start": start,
-                    "char_end": start + len(chunk_text_content),
+                    "char_start": char_start,
+                    "char_end": char_end,
                     "chunk_size": chunk_size,
                     "chunk_overlap": chunk_overlap,
                     "section": section,
@@ -296,9 +308,16 @@ def _legacy_sliding_window_chunk_text(
                 },
             })
             chunk_index += 1
-        start += step
-        if step <= 0:
+
+        if end >= n:
             break
+
+        next_start = end - chunk_overlap
+        if next_start <= start:
+            next_start = min(end, start + step_fallback)
+        if next_start <= start:
+            next_start = start + 1
+        start = next_start
     return chunks
 
 
@@ -406,16 +425,19 @@ def chunk_text(
 
         packed.append(dict(unit))
 
-    # Apply word-aligned boundary overlap across consecutive prose chunks within the same section
+    # Apply word-aligned boundary overlap across consecutive unmerged prose blocks within the same section
     if chunk_overlap > 0 and len(packed) > 1:
         overlapped: list[dict] = [packed[0]]
         for idx in range(1, len(packed)):
-            prev_text = packed[idx - 1]["text"]
+            prev_item = packed[idx - 1]
+            prev_text = prev_item["text"]
             cur = dict(packed[idx])
+            already_overlapping = cur["char_start"] < prev_item["char_end"]
             if (
-                cur["chunk_type"] != "table"
-                and packed[idx - 1]["chunk_type"] != "table"
-                and cur["section"] == packed[idx - 1]["section"]
+                not already_overlapping
+                and cur["chunk_type"] != "table"
+                and prev_item["chunk_type"] != "table"
+                and cur["section"] == prev_item["section"]
                 and len(prev_text) > chunk_overlap
             ):
                 tail = prev_text[-chunk_overlap:].lstrip()
@@ -424,6 +446,9 @@ def chunk_text(
                     tail = tail[ws + 1:].strip()
                 if tail and not cur["text"].startswith(tail) and len(tail) + 1 + len(cur["text"]) <= chunk_size:
                     cur["text"] = f"{tail}\n{cur['text']}"
+                    tail_pos = text.rfind(tail, prev_item["char_start"], prev_item["char_end"])
+                    if tail_pos != -1:
+                        cur["char_start"] = tail_pos
             overlapped.append(cur)
         packed = overlapped
 
