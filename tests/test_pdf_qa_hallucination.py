@@ -396,3 +396,144 @@ def test_end_to_end_pipeline_scenarios_on_both_pdfs(tmp_path: Path):
     assert "error" not in res_d
     ov_ext = (res_d["verification"].get("overall_assessment") or {}).get("external_3label_summary", {})
     assert ov_ext.get("overall_label") != "SUPPORTED"
+
+
+# ---------------------------------------------------------------------------
+# 5. Gemini 3.8 Flash, 404 Failure Fallback, Scenarios A-C, and HTML Rendering (Test E)
+# ---------------------------------------------------------------------------
+
+def test_scenarios_a_b_c_supported_unsupported_partial_claims(tmp_path: Path):
+    """Verify Test A (Supported), Test B (Unsupported), and Test C (Partially Supported) on real corpus."""
+    from verification.verdict_mapper import verify_all_claims
+
+    doc_dir = tmp_path / "docs"
+    doc_dir.mkdir()
+    (doc_dir / "rag_spec.txt").write_text(
+        "The ClaimGuard RAG pipeline consists of two primary phases: evidence retrieval and grounded answer generation. "
+        "It uses FAISS for dense vector search and BM25 for lexical keyword search.",
+        encoding="utf-8",
+    )
+    pipe = RAGPipeline()
+    ing = pipe.ingest_documents(doc_dir, chunk_size=300, chunk_overlap=30, persist_index=False)
+    assert ing["status"] == "success"
+
+    ev = pipe._retriever.retrieve("ClaimGuard RAG pipeline phases FAISS BM25", method="hybrid", top_k=3)
+
+    # Test A: Supported claim
+    ext_a = extract_claims("The ClaimGuard RAG pipeline uses FAISS for dense vector search.", method="rule_based")
+    ver_a = verify_all_claims(ext_a["claims"], ev, retriever_manager=pipe._retriever, match_evidence=True)
+    assert ver_a["verdicts"][0]["external_status"] == "SUPPORTED"
+
+    # Test B: Unsupported claim (not present in document)
+    ext_b = extract_claims("ClaimGuard was awarded a Nobel Prize in Quantum Computing in 2029.", method="rule_based")
+    ver_b = verify_all_claims(ext_b["claims"], ev, retriever_manager=pipe._retriever, match_evidence=True)
+    assert ver_b["verdicts"][0]["external_status"] == "UNSUPPORTED"
+    assert ver_b["verdicts"][0]["internal_status"] in ("NOT_ESTABLISHED", "CONTRADICTED")
+
+    # Test C: Partially supported compound claim (one supported component + one missing/contradicting detail)
+    ext_c = extract_claims(
+        "The ClaimGuard RAG pipeline uses FAISS for dense vector search and runs exclusively on 64 NVIDIA H100 GPUs.",
+        method="rule_based",
+    )
+    ver_c = verify_all_claims(ext_c["claims"], ev, retriever_manager=pipe._retriever, match_evidence=True)
+    assert ver_c["verdicts"][0]["external_status"] == "UNSUPPORTED"
+
+
+def test_scenario_d_gemini_404_and_default_model(monkeypatch):
+    """Verify gemini-3.8-flash is default and 404 NOT_FOUND yields explicit model_not_found + extractive fallback."""
+    from config.settings import DEFAULT_GEMINI_MODEL
+    from generation.gemini_client import _classify_gemini_exception, call_gemini_text
+
+    assert DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+
+    err_type, err_msg = _classify_gemini_exception(
+        RuntimeError("ClientError: 404 NOT_FOUND. gemini-2.0-flash is no longer available."),
+        model_name="gemini-2.0-flash",
+    )
+    assert err_type == "model_not_found"
+    assert "404" in err_msg
+    assert "gemini-3.8-flash" in err_msg
+
+    # Simulate Gemini 404 failure through generate_answer -> explicit error preserved + extractive fallback
+    monkeypatch.setattr(
+        "generation.answer_generator.call_gemini_text",
+        lambda **kwargs: {
+            "ok": False,
+            "text": None,
+            "sdk": "google-genai",
+            "error_type": "model_not_found",
+            "error": err_msg,
+            "token_count": None,
+        },
+    )
+    ev = [{"chunk_id": "c1", "source_name": "rag.pdf", "page_number": 3, "text": "The RAG pipeline has retrieval and generation phases."}]
+    res = generate_answer("What are the phases?", ev, model_name="gemini-3.8-flash", api_key="fake-test-key-123456")
+    assert res["is_fallback"] is True
+    assert res["model_used"] == "extractive-evidence-synthesizer"
+    assert res["error_type"] == "model_not_found"
+    assert "retrieval" in res["answer"].lower()
+    # Direct call_gemini_text default parameter must be gemini-3.8-flash
+    import inspect
+    assert inspect.signature(call_gemini_text).parameters["model_name"].default == "gemini-3.8-flash"
+
+
+def test_scenario_e_frontend_no_raw_html_markdown_code_blocks():
+    """Verify UI HTML helpers strip 4-space indentation so Streamlit never renders raw <div> code blocks."""
+    from ui.chat_components import render_claim_card, render_verification_summary
+    from ui.styles import clean_html
+
+    rendered_chunks: list[str] = []
+    sample_summary = {
+        "total_claims": 2,
+        "supported": 2,
+        "contradicted": 0,
+        "insufficient": 0,
+        "unverified_error": 0,
+        "grounding_rate": 1.0,
+    }
+    sample_assessment = {
+        "label": "All Claims Supported",
+        "severity": "success",
+        "detail": "All 2/2 extracted claim(s) are supported.",
+        "aggregation_rule": "Priority rule",
+        "external_3label_summary": {
+            "overall_label": "SUPPORTED",
+            "supported": 2,
+            "unsupported": 0,
+            "neutral": 0,
+            "unsupported_breakdown": {"contradicted": 0, "not_established": 0},
+        },
+    }
+
+    with patch("ui.chat_components.st") as mock_st:
+        mock_st.markdown.side_effect = lambda body, **kw: rendered_chunks.append(body)
+        mock_st.expander.return_value.__enter__ = lambda *_: None
+        mock_st.expander.return_value.__exit__ = lambda *_: None
+        render_verification_summary(
+            summary=sample_summary,
+            latency_ms=120.0,
+            overall_assessment=sample_assessment,
+            verifier_used="cross-encoder/nli-deberta-v3-base",
+        )
+        render_claim_card(
+            {
+                "claim_id": "claim_001",
+                "claim_text": "RAG uses retrieval and generation.",
+                "verdict": "Supported",
+                "external_status": "SUPPORTED",
+                "internal_status": "SUPPORTED",
+                "evidence": [{"chunk_id": "c1", "source_name": "a.pdf", "page_number": 1, "text": "Line 1\n\nLine 2"}],
+                "confidence": 0.96,
+                "verifier": "cross-encoder/nli-deberta-v3-base",
+                "span_start": 0,
+                "span_end": 34,
+            },
+            1,
+        )
+
+    assert rendered_chunks
+    for block in rendered_chunks:
+        for line in block.splitlines():
+            assert not line.startswith("    "), f"Indented HTML line risks Markdown code block: {line!r}"
+        assert "`" not in block, "Avoid Markdown backticks inside HTML blocks"
+    assert clean_html("    <div>\n        <span>OK</span>\n    </div>") == "<div>\n<span>OK</span>\n</div>"

@@ -333,7 +333,7 @@ def _apply_targeted_claim_edits(
             claim_text=claim_text,
             verdict=verdict,
             evidence_chunks=evidence_chunks,
-            model_name=llm_config.get("model_name", "gemini-2.0-flash"),
+            model_name=llm_config.get("model_name", "gemini-3.8-flash"),
             api_key=llm_config.get("api_key"),
         )
         new_text = regen.get("corrected_text")
@@ -442,7 +442,7 @@ def _apply_regeneration(
     result = generate_answer(
         query=regen_query,
         evidence_chunks=evidence_chunks,
-        model_name=llm_config.get("model_name", "gemini-2.0-flash"),
+        model_name=llm_config.get("model_name", "gemini-3.8-flash"),
         api_key=llm_config.get("api_key"),
         temperature=min(float(llm_config.get("temperature", 0.1)), 0.2),
         max_tokens=llm_config.get("max_tokens", 1024),

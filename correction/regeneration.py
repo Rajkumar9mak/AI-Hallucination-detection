@@ -33,7 +33,7 @@ def regenerate_claim(
     claim_text: str,
     verdict: str,
     evidence_chunks: list[dict],
-    model_name: str = "gemini-2.0-flash",
+    model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
 ) -> dict:
     """

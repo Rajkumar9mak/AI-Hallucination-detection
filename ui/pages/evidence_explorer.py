@@ -13,7 +13,7 @@ import streamlit as st  # type: ignore
 from config.settings import get_config
 from ui.conversation_store import ConversationStore
 from ui.state import get_active_analysis
-from ui.styles import get_theme_palette
+from ui.styles import clean_html, get_theme_palette
 
 _CONF_STYLE = {
     "RELEVANT": ("verdict-supported", "RELEVANT"),
@@ -40,7 +40,7 @@ def _render_retrieval_report_view(ret: dict[str, Any], empty_msg: str) -> None:
     passages = ret.get("evidence") or ret.get("chunks") or []
     sources = ret.get("source_documents") or sorted({e.get("source_name", "Unknown") for e in passages if isinstance(e, dict)})
 
-    st.markdown(f"""
+    st.markdown(clean_html(f"""
     <div class="cg-card">
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
             <div>
@@ -53,7 +53,7 @@ def _render_retrieval_report_view(ret: dict[str, Any], empty_msg: str) -> None:
             </div>
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     for reason in ret.get("confidence_reasons") or []:
         st.caption(f"Confidence assessment note: {reason}")
@@ -93,12 +93,12 @@ def _render_retrieval_report_view(ret: dict[str, Any], empty_msg: str) -> None:
         sec = ev.get("section") or "General"
         cid = ev.get("chunk_id", "?")
         via = ev.get("retrieved_via", ret.get("method", "retrieval"))
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="evidence-box">
             <span class="evidence-citation">#{rank} • {_esc(src)} • Page {_esc(page)} • Section: {_esc(sec)} • Chunk: {_esc(cid)} • Via: {_esc(via)}</span>
-            <div>{_esc(ev.get('text', ''))}</div>
+            <div>{_esc(ev.get('text', '')).replace(chr(10), '<br>')}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
 
 def render_evidence_explorer(store: ConversationStore | None = None) -> None:

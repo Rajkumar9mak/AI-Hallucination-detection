@@ -574,3 +574,11 @@ def apply_styles(theme: Optional[str] = None):
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
+
+
+def clean_html(raw_html: str) -> str:
+    """
+    Strip per-line leading indentation from HTML fragments so CommonMark /
+    Streamlit Markdown never converts indented HTML tags into <pre><code> blocks.
+    """
+    return "\n".join(ln.strip() for ln in (raw_html or "").splitlines() if ln.strip())

@@ -343,7 +343,7 @@ def format_grounded_response(
 def generate_answer(
     query: str,
     evidence_chunks: list[dict],
-    model_name: str = "gemini-2.0-flash",
+    model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
     temperature: float = 0.1,
     max_tokens: int = 1024,

@@ -146,11 +146,22 @@ def _read_streamlit_secret_api_key() -> Optional[str]:
     return None
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEPRECATED_GEMINI_MODELS = frozenset({
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-001",
+    "gemini-2.0-flash-exp",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-2.5-flash",
+})
+
+
 @dataclass
 class LLMConfig:
     """Configuration for LLM answer generation."""
     provider: str = os.getenv("LLM_PROVIDER", "gemini")
-    model_name: str = os.getenv("LLM_MODEL", "gemini-2.0-flash")
+    model_name: str = os.getenv("LLM_MODEL", DEFAULT_GEMINI_MODEL)
     api_key: Optional[str] = field(
         default_factory=lambda: (
             os.getenv("GOOGLE_API_KEY")

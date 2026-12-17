@@ -8,7 +8,7 @@ from pathlib import Path
 
 import streamlit as st  # type: ignore
 
-from config.settings import DOCUMENTS_DIR, INDEXES_DIR, get_config
+from config.settings import DEPRECATED_GEMINI_MODELS, DOCUMENTS_DIR, INDEXES_DIR, get_config
 from generation.gemini_client import is_valid_api_key, sanitize_error_message
 from pipeline import RAGPipeline
 from ui.state import check_hf_model_cached
@@ -65,8 +65,11 @@ def render_model_settings() -> None:
         if not has_key:
             st.warning("`GOOGLE_API_KEY` is missing or placeholder in environment variables. Queries default cleanly to the extractive synthesizer.")
 
-        supported_llms = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro", "extractive-evidence-synthesizer"]
+        supported_llms = ["gemini-3.8-flash", "extractive-evidence-synthesizer"]
         curr_llm = st.session_state.get("cfg_llm_model", config.llm.model_name)
+        if curr_llm in DEPRECATED_GEMINI_MODELS:
+            curr_llm = config.llm.model_name
+            st.session_state["cfg_llm_model"] = curr_llm
         if curr_llm not in supported_llms:
             supported_llms.insert(0, curr_llm)
 

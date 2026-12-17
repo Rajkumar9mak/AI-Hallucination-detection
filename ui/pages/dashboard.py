@@ -6,6 +6,7 @@ import plotly.express as px  # type: ignore
 from config.settings import get_config, DOCUMENTS_DIR
 from ui.components import render_breathing_loader
 from ui.conversation_store import ConversationStore
+from ui.styles import clean_html
 from evaluation.benchmark_runner import run_fever_benchmark, run_ragtruth_benchmark
 
 
@@ -25,7 +26,7 @@ def render():
     hero_col_text, hero_col_anim = st.columns([1.8, 1.1])
 
     with hero_col_text:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div class="brand-hero" style="height: 100%; display: flex; flex-direction: column; justify-content: center; margin-bottom: 0;">
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                 <span class="status-badge status-online">
@@ -51,7 +52,7 @@ def render():
                 </div>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with hero_col_anim:
         render_breathing_loader(
@@ -84,42 +85,42 @@ def render():
     insuf = claim_stats["insufficient"]
 
     with col1:
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="metric-card">
             <div class="metric-label">Knowledge Base</div>
             <div class="metric-value">{total_chunks} <span style="font-size: 15px; color: #A1A1AA; font-weight: 500;">chunks</span></div>
             <div class="metric-sub" style="color: #55C991;">{total_docs} document(s) indexed</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with col2:
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="metric-card">
             <div class="metric-label">Conversations</div>
             <div class="metric-value">{total_convs} <span style="font-size: 15px; color: #A1A1AA; font-weight: 500;">chats</span></div>
             <div class="metric-sub" style="color: #A1A1AA;">SQLite persistent history</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with col3:
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="metric-card">
             <div class="metric-label">Claims Verified</div>
             <div class="metric-value">{total_verified} <span style="font-size: 15px; color: #A1A1AA; font-weight: 500;">claims</span></div>
             <div class="metric-sub" style="color: #A1A1AA;">✅ {supp} | ❌ {contra} | ⚠️ {insuf}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with col4:
         last_res = st.session_state.get("last_result")
         lat_val = f"{last_res.get('pipeline_latency_ms', 0):.0f}ms" if last_res else "N/A"
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="metric-card">
             <div class="metric-label">Last Query Latency</div>
             <div class="metric-value" style="color: #FF554D;">{lat_val}</div>
             <div class="metric-sub" style="color: #A1A1AA;">End-to-end execution</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     st.markdown("<div style='height: 20px;'></div>", unsafe_allow_html=True)
 
@@ -130,7 +131,7 @@ def render():
     col_flow, col_legend = st.columns([2.2, 1])
 
     with col_flow:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
             <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; text-align: center;">
                 <div class="workflow-card" style="border: 1px solid rgba(99, 102, 241, 0.45);">
@@ -158,10 +159,10 @@ def render():
                 💡 <b style="color: #FFFFFF;">Self-Healing Mitigation:</b> When claims are flagged as <i style="color: #F16B6B;">Contradicted</i> or <i style="color: #F2B94B;">Insufficient Evidence</i>, ClaimGuard triggers evidence-constrained regeneration or targeted re-retrieval to guarantee post-correction grounding.
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with col_legend:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
             <div style="font-weight: 700; font-size: 14px; color: #FFFFFF; margin-bottom: 12px;">Operational Verdict Definitions</div>
             <div style="background: rgba(85, 201, 145, 0.08); border: 1px solid rgba(85, 201, 145, 0.35); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;">
@@ -177,7 +178,7 @@ def render():
                 <div style="font-size: 12px; color: #A1A1AA; margin-top: 4px;">Evidence does not verify or refute. <b style="color: #FFFFFF;">Does not mean false.</b></div>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
 
@@ -188,7 +189,7 @@ def render():
     qa1, qa2, qa3 = st.columns(3)
 
     with qa1:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div class="quick-action-card">
             <div>
                 <div style="font-size: 26px; margin-bottom: 8px;">📁</div>
@@ -198,13 +199,13 @@ def render():
                 </div>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
         if st.button("Manage Documents", key="btn_qa_docs", use_container_width=True):
             st.session_state.current_page = "document_management"
             st.rerun()
 
     with qa2:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div class="quick-action-card">
             <div>
                 <div style="font-size: 26px; margin-bottom: 8px;">❓</div>
@@ -214,13 +215,13 @@ def render():
                 </div>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
         if st.button("Start New Query", key="btn_qa_query", use_container_width=True, type="primary"):
             st.session_state.current_page = "chat"
             st.rerun()
 
     with qa3:
-        st.markdown("""
+        st.markdown(clean_html("""
         <div class="quick-action-card">
             <div>
                 <div style="font-size: 26px; margin-bottom: 8px;">📈</div>
@@ -230,7 +231,7 @@ def render():
                 </div>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
         if st.button("View Benchmarks", key="btn_qa_bench", use_container_width=True):
             st.session_state.current_page = "research_dashboard"
             st.rerun()
@@ -351,14 +352,14 @@ def _render_retrieval_benchmark():
 
 def _render_fever_benchmark():
     config = get_config()
-    st.markdown("""
+    st.markdown(clean_html("""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 18px 20px; margin-bottom: 16px;">
         <div style="font-weight: 700; font-size: 15px; color: #FFFFFF;">🧪 FEVER (Fact Extraction and VERification) Benchmark</div>
         <div style="font-size: 13px; color: #A1A1AA; margin-top: 6px; line-height: 1.5;">
             Evaluates the claim verifier on labeled claim-evidence pairs across <b style="color: #55C991;">Supported</b> (SUPPORTS), <b style="color: #F16B6B;">Contradicted</b> (REFUTES), and <b style="color: #F2B94B;">Insufficient Evidence</b> (NOT ENOUGH INFO).
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     allow_fb_fever = st.checkbox(
         "Allow heuristic lexical fallback if NLI Cross-Encoder is unavailable (labeled explicitly, not NLI)",
@@ -451,14 +452,14 @@ def _render_fever_benchmark():
 
 def _render_ragtruth_benchmark():
     config = get_config()
-    st.markdown("""
+    st.markdown(clean_html("""
     <div style="background: #111114; border: 1px solid #303035; border-radius: 16px; padding: 18px 20px; margin-bottom: 16px;">
         <div style="font-weight: 700; font-size: 15px; color: #FFFFFF;">🔍 RAGTruth Benchmark (RAG Hallucination Detection)</div>
         <div style="font-size: 13px; color: #A1A1AA; margin-top: 6px; line-height: 1.5;">
             Evaluates claim extraction + verification on RAGTruth responses against <code>source_context</code> while keeping <b>Contradicted</b> and <b>Insufficient Evidence</b> strictly distinct.
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     c_rule, c_fb = st.columns([1.4, 1.6])
     with c_rule:

@@ -125,7 +125,7 @@ def _assign_spans(claims: list[dict], source_answer: str) -> list[dict]:
 
 def extract_claims_with_llm(
     answer: str,
-    model_name: str = "gemini-2.0-flash",
+    model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
 ) -> tuple[list[dict], str, Optional[str]]:
     """
@@ -308,7 +308,7 @@ def _strip_verification_notes(answer: str) -> str:
 def extract_claims(
     answer: str,
     method: str = "llm",
-    model_name: str = "gemini-2.0-flash",
+    model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
 ) -> dict:
     """

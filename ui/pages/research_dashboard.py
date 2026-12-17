@@ -38,6 +38,7 @@ from ui.charts import (
     plot_verdict_distribution,
 )
 from ui.state import get_theme, load_phase6_ablation_json
+from ui.styles import clean_html
 
 
 def _na_pct(val) -> str:
@@ -58,12 +59,12 @@ def _na_num(val, decimals: int = 4) -> str:
 
 def _render_fever_tab(theme: str) -> None:
     config = get_config()
-    st.markdown("""
+    st.markdown(clean_html("""
     <div class="cg-card">
         <b>FEVER (Fact Extraction and VERification) Diagnostic Subset</b><br>
         <span style="font-size: 13px;">Evaluates the claim verifier separately against FEVER ground-truth labels (SUPPORTS, REFUTES, NOT ENOUGH INFO).</span>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     allow_fb = st.checkbox(
         "Allow heuristic lexical fallback if NLI Cross-Encoder is unavailable (labeled explicitly, not NLI)",
@@ -144,12 +145,12 @@ def _render_fever_tab(theme: str) -> None:
 
 def _render_ragtruth_tab(theme: str) -> None:
     config = get_config()
-    st.markdown("""
+    st.markdown(clean_html("""
     <div class="cg-card">
         <b>RAGTruth Hallucination Detection Diagnostic Subset</b><br>
         <span style="font-size: 13px;">Evaluates response-level hallucination detection separately while preserving Contradicted vs Insufficient Evidence distinction.</span>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     c1, c2 = st.columns([1.4, 1.6])
     with c1:
@@ -338,12 +339,12 @@ def _render_session_tab(theme: str) -> None:
 
 
 def _render_phase8_tab(theme: str) -> None:
-    st.markdown("""
+    st.markdown(clean_html("""
     <div class="cg-card">
         <b>Phase 8 Research Validation, Baselines, Ablations (A–G), Cross-Dataset & Statistical Reliability</b><br>
         <span style="font-size: 13px;">Strictly separates Real Benchmarks, Small Diagnostic Subsets, Synthetic Stress Tests, and Experimental/Production results. Displays N/A whenever metrics are unsupported.</span>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     c_btn1, c_btn2 = st.columns(2)
     with c_btn1:

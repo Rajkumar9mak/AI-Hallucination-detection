@@ -8,6 +8,7 @@ import html
 import streamlit as st  # type: ignore
 from config.settings import Verdict
 from generation.gemini_client import sanitize_error_message
+from ui.styles import clean_html
 
 
 def _esc(val: object) -> str:
@@ -16,8 +17,8 @@ def _esc(val: object) -> str:
 
 
 def _html_block(raw_html: str) -> str:
-    """Strip per-line indentation so CommonMark never renders HTML tags as <pre><code> blocks."""
-    return "\n".join(ln.strip() for ln in raw_html.splitlines() if ln.strip())
+    """Strip per-line indentation using shared clean_html helper."""
+    return clean_html(raw_html)
 
 
 def render_verification_summary(
@@ -214,7 +215,7 @@ def render_claim_card(item: dict, display_num: int):
                 st.markdown(_html_block(f"""
                 <div class="evidence-box">
                     <span class="evidence-citation">Source: {_esc(src)} (Page {_esc(page)}) • Chunk: {_esc(cid)} • Via: {_esc(via)} • {_esc(decision_txt)}</span>
-                    <div style="font-size: 13px; color: #FFFFFF; line-height: 1.5;">{_esc(ev.get('text', ''))}</div>
+                    <div style="font-size: 13px; color: #FFFFFF; line-height: 1.5;">{_esc(ev.get('text', '')).replace(chr(10), '<br>')}</div>
                 </div>
                 """), unsafe_allow_html=True)
                 if scores and not is_fallback and not unverified:

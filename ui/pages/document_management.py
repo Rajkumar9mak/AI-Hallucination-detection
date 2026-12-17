@@ -20,6 +20,7 @@ from pipeline import RAGPipeline
 from ui.conversation_store import ConversationStore
 from ui.pages.ai_chat import _sanitize_upload_filename
 from ui.state import sync_pipeline_with_documents
+from ui.styles import clean_html
 
 
 def validate_uploaded_file_bytes(name: str, raw_bytes: bytes, supported_formats: tuple, max_size_mb: int) -> tuple[bool, str]:
@@ -214,9 +215,9 @@ def render_document_management() -> None:
         sec = html.escape(str(ch.get("section") or "General"))
         cid = html.escape(str(ch.get("chunk_id", "?")))
         is_tbl = " [Table]" if ch.get("is_table") else ""
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="evidence-box">
             <span class="evidence-citation">{src} • Page {page} • Section: {sec} • Chunk: {cid}{is_tbl}</span>
-            <div>{html.escape(str(ch.get('text', ''))[:600])}</div>
+            <div>{html.escape(str(ch.get('text', ''))[:600]).replace(chr(10), '<br>')}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)

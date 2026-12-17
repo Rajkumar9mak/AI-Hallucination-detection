@@ -12,7 +12,7 @@ import streamlit as st  # type: ignore
 
 from config.settings import DOCUMENTS_DIR
 from ui.conversation_store import ConversationStore
-from ui.styles import get_theme_palette
+from ui.styles import clean_html, get_theme_palette
 
 
 def render_overview(store: ConversationStore | None = None) -> None:
@@ -35,7 +35,7 @@ def render_overview(store: ConversationStore | None = None) -> None:
         else []
     )
 
-    st.markdown(f"""
+    st.markdown(clean_html(f"""
     <div class="brand-hero">
         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;">
             <span class="status-badge status-online"><span class="pulse-dot"></span> {status_label}</span>
@@ -49,7 +49,7 @@ def render_overview(store: ConversationStore | None = None) -> None:
             optional surrogate uncertainty diagnostics, and strict 4-score separation ({len(doc_files)} document(s), {chunks_count} chunk(s) indexed).
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     # Real aggregated metrics from SQLite
     stats = store.aggregate_claim_stats()
@@ -126,10 +126,10 @@ def render_overview(store: ConversationStore | None = None) -> None:
 
     # Five-Level Operational Verdict Legend
     with st.expander("Five-Level Evidence-Based Operational Verdicts", expanded=False):
-        st.markdown(f"""
+        st.markdown(clean_html("""
         - <span class="verdict-badge verdict-supported">SUPPORTED</span> Retrieved evidence directly entails the full claim.
         - <span class="verdict-badge verdict-contradicted">CONTRADICTED</span> Retrieved evidence or deterministic factual checks directly conflict with the claim.
         - <span class="verdict-badge verdict-partial">PARTIALLY SUPPORTED</span> Some factual components are supported while others lack support or conflict.
         - <span class="verdict-badge verdict-insufficient">INSUFFICIENT EVIDENCE</span> Available passages neither prove nor refute the claim (**does not mean false**).
         - <span class="verdict-badge verdict-not-verifiable">NOT VERIFIABLE</span> Subjective or non-factual statement unsuitable for factual verification.
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)

@@ -13,7 +13,7 @@ import streamlit as st  # type: ignore
 
 from ui.conversation_store import ConversationStore
 from ui.state import NAV_PAGES
-from ui.styles import get_theme_palette
+from ui.styles import clean_html, get_theme_palette
 
 
 def render_sidebar(store: ConversationStore) -> None:
@@ -27,7 +27,7 @@ def render_sidebar(store: ConversationStore) -> None:
         # 1. Branding + Theme Toggle
         col_logo, col_theme = st.columns([3.2, 1.0], vertical_alignment="center")
         with col_logo:
-            st.markdown(f"""
+            st.markdown(clean_html(f"""
             <div style="padding: 4px 0 8px 0;">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <div style="background: linear-gradient(135deg, #E63932, #FF554D); width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; color: white; font-size: 18px; font-weight: 800;">
@@ -39,7 +39,7 @@ def render_sidebar(store: ConversationStore) -> None:
                     </div>
                 </div>
             </div>
-            """, unsafe_allow_html=True)
+            """), unsafe_allow_html=True)
         with col_theme:
             curr_theme = st.session_state.get("ui_theme", "dark")
             theme_icon = "☀️" if curr_theme == "dark" else "🌙"
@@ -119,15 +119,15 @@ def render_sidebar(store: ConversationStore) -> None:
         pipeline = st.session_state.get("pipeline")
         if pipeline is not None and pipeline.is_ready:
             chunks_count = len(pipeline.chunks)
-            st.markdown(f"""
+            st.markdown(clean_html(f"""
             <div class="status-badge status-online" style="margin-top: 8px; width: 100%; justify-content: center;">
                 <span class="pulse-dot"></span>
                 <span>READY ({chunks_count} CHUNKS)</span>
             </div>
-            """, unsafe_allow_html=True)
+            """), unsafe_allow_html=True)
         else:
-            st.markdown("""
+            st.markdown(clean_html("""
             <div style="display: flex; align-items: center; justify-content: center; gap: 8px; background: rgba(245, 158, 11, 0.15); color: #F2B94B; padding: 6px 12px; border-radius: 8px; font-size: 11px; font-weight: 600; margin-top: 8px;">
                 <span>⚠️ INDEX EMPTY</span>
             </div>
-            """, unsafe_allow_html=True)
+            """), unsafe_allow_html=True)

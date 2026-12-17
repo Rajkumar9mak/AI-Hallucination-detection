@@ -15,7 +15,7 @@ from config.settings import Verdict
 from generation.gemini_client import sanitize_error_message
 from ui.conversation_store import ConversationStore
 from ui.state import get_active_analysis
-from ui.styles import get_theme_palette
+from ui.styles import clean_html, get_theme_palette
 
 _VERDICT_BADGE_MAP = {
     Verdict.SUPPORTED: ("verdict-supported", "SUPPORTED"),
@@ -115,7 +115,7 @@ def render_claim_analysis(store: ConversationStore | None = None) -> None:
         cov_val = item.get("evidence_coverage")
         cov_str = f"{cov_val * 100:.1f}%" if isinstance(cov_val, (int, float)) else "N/A"
 
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div class="claim-card-container">
             <div class="claim-header">
                 <div>
@@ -133,7 +133,7 @@ def render_claim_analysis(store: ConversationStore | None = None) -> None:
                 <span><b>Supporting:</b> {len(item.get('supporting_evidence') or [])} | <b>Contradicting:</b> {len(item.get('contradicting_evidence') or [])}</span>
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
         with st.expander(f"Inspect Evidence & Consistency Checks — {claim_id.upper()}", expanded=False):
             if unverified and item.get("error"):
@@ -151,34 +151,34 @@ def render_claim_analysis(store: ConversationStore | None = None) -> None:
                 if not sup_list:
                     st.caption("None identified above entailment threshold.")
                 for ev in sup_list:
-                    st.markdown(f"""
+                    st.markdown(clean_html(f"""
                     <div class="evidence-box">
                         <span class="evidence-citation">{_esc(ev.get('source_name', 'Unknown'))} • Page {_esc(ev.get('page_number', 'N/A'))} • Chunk {_esc(ev.get('chunk_id', '?'))}</span>
-                        <div>{_esc(ev.get('text', ''))}</div>
+                        <div>{_esc(ev.get('text', '')).replace(chr(10), '<br>')}</div>
                     </div>
-                    """, unsafe_allow_html=True)
+                    """), unsafe_allow_html=True)
 
             with c_ev2:
                 st.markdown("**Contradicting Passages**")
                 if not con_list:
                     st.caption("None identified above contradiction threshold.")
                 for ev in con_list:
-                    st.markdown(f"""
+                    st.markdown(clean_html(f"""
                     <div class="evidence-box">
                         <span class="evidence-citation">{_esc(ev.get('source_name', 'Unknown'))} • Page {_esc(ev.get('page_number', 'N/A'))} • Chunk {_esc(ev.get('chunk_id', '?'))}</span>
-                        <div>{_esc(ev.get('text', ''))}</div>
+                        <div>{_esc(ev.get('text', '')).replace(chr(10), '<br>')}</div>
                     </div>
-                    """, unsafe_allow_html=True)
+                    """), unsafe_allow_html=True)
 
             if all_ev and not sup_list and not con_list:
                 st.markdown("**Retrieved Neutral / Candidate Passages Considered**")
                 for ev in all_ev[:5]:
-                    st.markdown(f"""
+                    st.markdown(clean_html(f"""
                     <div class="evidence-box">
                         <span class="evidence-citation">{_esc(ev.get('source_name', 'Unknown'))} • Page {_esc(ev.get('page_number', 'N/A'))} • Chunk {_esc(ev.get('chunk_id', '?'))}</span>
-                        <div>{_esc(ev.get('text', ''))}</div>
+                        <div>{_esc(ev.get('text', '')).replace(chr(10), '<br>')}</div>
                     </div>
-                    """, unsafe_allow_html=True)
+                    """), unsafe_allow_html=True)
 
             # Consistency sub-checks
             num_c = item.get("numerical_checks") or []

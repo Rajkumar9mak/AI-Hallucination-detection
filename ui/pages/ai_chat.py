@@ -10,7 +10,7 @@ from pathlib import Path
 
 import streamlit as st  # type: ignore
 
-from config.settings import DOCUMENTS_DIR, INDEXES_DIR, get_config
+from config.settings import DEPRECATED_GEMINI_MODELS, DOCUMENTS_DIR, INDEXES_DIR, get_config
 from generation.gemini_client import sanitize_error_message
 from ingestion.loaders import validate_file_content
 from pipeline import RAGPipeline
@@ -20,12 +20,10 @@ from ui.chat_components import (
     render_verification_summary,
 )
 from ui.conversation_store import ConversationStore
-from ui.styles import get_theme_palette
+from ui.styles import clean_html, get_theme_palette
 
 _MODEL_OPTIONS: list[tuple[str, str]] = [
-    ("Gemini 2.0 Flash", "gemini-2.0-flash"),
-    ("Gemini 1.5 Flash", "gemini-1.5-flash"),
-    ("Gemini 1.5 Pro", "gemini-1.5-pro"),
+    ("Gemini 3.8 Flash", "gemini-3.8-flash"),
     ("Extractive Synthesizer", "extractive-evidence-synthesizer"),
 ]
 _LABEL_TO_MODEL = dict(_MODEL_OPTIONS)
@@ -40,11 +38,11 @@ def _render_assistant_message(msg: dict, msg_index: int) -> None:
     msg_key = msg.get("id") or f"idx_{msg_index}"
 
     with st.chat_message("assistant"):
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div style="background: {p['bg_card']}; border: 1px solid {p['border']}; border-left: 4px solid {p['accent']}; border-radius: 14px; padding: 16px 20px; font-size: 15px; line-height: 1.6; color: {p['text_primary']};">
             {html.escape(content).replace(chr(10), '<br>')}
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
         if not meta:
             return
@@ -192,12 +190,12 @@ def _render_assistant_message(msg: dict, msg_index: int) -> None:
                     via = html.escape(str(ev.get("retrieved_via", "initial")))
                     score_val = ev.get("score")
                     score_str = f" • Score: {score_val:.4f}" if isinstance(score_val, (int, float)) else ""
-                    st.markdown(f"""
+                    st.markdown(clean_html(f"""
                     <div class="evidence-box">
                         <span class="evidence-citation">Source: {src} (Page {page}) • Chunk: {cid} • Via: {via}{score_str}</span>
-                        <div>{html.escape(str(ev.get('text', '')))}</div>
+                        <div>{html.escape(str(ev.get('text', ''))).replace(chr(10), '<br>')}</div>
                     </div>
-                    """, unsafe_allow_html=True)
+                    """), unsafe_allow_html=True)
 
         p_cfg = meta.get("pipeline_config", {})
         if p_cfg:
@@ -249,7 +247,7 @@ def render_ai_chat(store: ConversationStore | None = None) -> None:
     messages = store.get_messages(active_conv_id)
 
     if not messages:
-        st.markdown(f"""
+        st.markdown(clean_html(f"""
         <div style="text-align: center; padding: 34px 18px 14px 18px;">
             <div style="display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 58px; border-radius: 16px; background: linear-gradient(135deg, #E63932, #FF554D); font-size: 26px; color: #FFFFFF; margin-bottom: 14px;">
                 ⚡
@@ -261,7 +259,7 @@ def render_ai_chat(store: ConversationStore | None = None) -> None:
                 Upload documents, ask questions, and inspect evidence-backed answers, 5-level claim verification, model-internal signals, and calibrated risk estimates.
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     for idx, msg in enumerate(messages):
         role = msg["role"]
@@ -366,6 +364,9 @@ def render_ai_chat(store: ConversationStore | None = None) -> None:
         with t_model:
             labels = [lbl for lbl, _ in _MODEL_OPTIONS]
             default_cfg_model = st.session_state.get("cfg_llm_model", config.llm.model_name)
+            if default_cfg_model in DEPRECATED_GEMINI_MODELS:
+                default_cfg_model = config.llm.model_name
+                st.session_state["cfg_llm_model"] = default_cfg_model
             default_label = _MODEL_TO_LABEL.get(default_cfg_model, labels[0])
             selected_model_label = st.selectbox(
                 "Model",

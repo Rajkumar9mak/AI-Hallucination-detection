@@ -67,10 +67,16 @@ def is_valid_api_key(api_key: Optional[str]) -> bool:
     return len(cleaned) >= 10
 
 
-def _classify_gemini_exception(exc: Exception, api_key: Optional[str] = None) -> tuple[str, str]:
+def _classify_gemini_exception(exc: Exception, api_key: Optional[str] = None, model_name: Optional[str] = None) -> tuple[str, str]:
     """Map SDK/network exceptions into clear, sanitized error categories."""
     raw = sanitize_error_message(f"{type(exc).__name__}: {exc}", secret=api_key)
     lower = raw.lower()
+    if any(k in lower for k in ("404", "not_found", "not found", "no longer available", "is not supported for generatecontent", "deprecated")):
+        model_hint = f" '{model_name}'" if model_name else ""
+        return (
+            "model_not_found",
+            f"Gemini model{model_hint} returned 404 NOT_FOUND / unavailable. Use a supported model such as 'gemini-3.8-flash' ({raw}).",
+        )
     if any(k in lower for k in ("api_key_invalid", "invalid api key", "permission_denied", "401", "403", "unauthorized")):
         return "invalid_api_key", f"Invalid or unauthorized Gemini API key ({raw})."
     if any(k in lower for k in ("429", "resource_exhausted", "rate limit", "quota")):
@@ -107,7 +113,7 @@ def _get_streamlit_secret_key() -> Optional[str]:
 
 def call_gemini_text(
     prompt: str,
-    model_name: str = "gemini-2.0-flash",
+    model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
     temperature: float = 0.1,
     max_tokens: int = 1024,
@@ -200,7 +206,7 @@ def call_gemini_text(
                 "token_count": token_count,
             }
         except Exception as e:
-            err_type, err_msg = _classify_gemini_exception(e, api_key=key_str)
+            err_type, err_msg = _classify_gemini_exception(e, api_key=key_str, model_name=model_name)
             logger.warning("Gemini (%s) call failed [%s]: %s", sdk_name, err_type, err_msg)
             return {
                 "ok": False,
@@ -254,7 +260,7 @@ def call_gemini_text(
             "token_count": token_count,
         }
     except Exception as e:
-        err_type, err_msg = _classify_gemini_exception(e, api_key=key_str)
+        err_type, err_msg = _classify_gemini_exception(e, api_key=key_str, model_name=model_name)
         logger.warning("Gemini (%s) call failed [%s]: %s", sdk_name, err_type, err_msg)
         return {
             "ok": False,

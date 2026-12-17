@@ -250,7 +250,7 @@ def verify_all_claims(
     enable_factual_checks: bool = True,
     enable_semantic_consistency: bool = True,
     use_llm_verifier: bool = False,
-    llm_model_name: str = "gemini-2.0-flash",
+    llm_model_name: str = "gemini-3.8-flash",
     api_key: Optional[str] = None,
     enable_five_level: bool = True,
     unsupported_includes_insufficient: bool = True,
