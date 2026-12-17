@@ -14,8 +14,23 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+# Load environment variables from workspace .env file (override stale empty shell vars)
+_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+_ENV_MTIME: Optional[float] = _ENV_FILE.stat().st_mtime if _ENV_FILE.exists() else None
+load_dotenv(dotenv_path=_ENV_FILE, override=True)
+
+
+def refresh_env_if_modified() -> bool:
+    """Reload .env only when its modification timestamp changes on disk."""
+    global _ENV_MTIME
+    if not _ENV_FILE.exists():
+        return False
+    cur_mtime = _ENV_FILE.stat().st_mtime
+    if _ENV_MTIME is None or cur_mtime != _ENV_MTIME:
+        load_dotenv(dotenv_path=_ENV_FILE, override=True)
+        _ENV_MTIME = cur_mtime
+        return True
+    return False
 
 # ---------------------------------------------------------------------------
 # Path constants (portable across Linux/Docker/Windows via env overrides)
@@ -117,7 +132,9 @@ class LLMConfig:
     """Configuration for LLM answer generation."""
     provider: str = os.getenv("LLM_PROVIDER", "gemini")
     model_name: str = os.getenv("LLM_MODEL", "gemini-2.0-flash")
-    api_key: Optional[str] = os.getenv("GOOGLE_API_KEY", None)
+    api_key: Optional[str] = field(
+        default_factory=lambda: os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or None
+    )
     temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.1"))
     max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "1024"))
 
@@ -212,10 +229,15 @@ _config: Optional[AppConfig] = None
 
 
 def get_config() -> AppConfig:
-    """Return the application configuration (created once)."""
+    """Return the application configuration, syncing .env edits cleanly when modified on disk."""
     global _config
+    reloaded = refresh_env_if_modified()
     if _config is None:
         _config = AppConfig()
+    elif reloaded:
+        _config.llm.api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or None
+        if os.getenv("LLM_MODEL"):
+            _config.llm.model_name = os.getenv("LLM_MODEL", _config.llm.model_name)
     return _config
 
 

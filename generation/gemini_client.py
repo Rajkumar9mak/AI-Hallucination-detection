@@ -103,7 +103,11 @@ def call_gemini_text(
             error_type (Optional[str]), error (Optional[str]),
             token_count (Optional[dict]).
     """
-    resolved_key = (api_key if api_key is not None else os.getenv("GOOGLE_API_KEY"))
+    resolved_key = (
+        api_key
+        if api_key is not None
+        else (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))
+    )
     if not is_valid_api_key(resolved_key):
         return {
             "ok": False,

@@ -546,6 +546,10 @@ def _run_chat_query(
         st.error("Cannot query: No documents are indexed. Please attach and index a document first.")
         return
 
+    # Sync latest .env / config LLM credentials onto cached session pipeline
+    if getattr(pipeline, "config", None) and getattr(pipeline.config, "llm", None):
+        pipeline.config.llm.api_key = config.llm.api_key
+
     if "Dense" in method_label:
         retrieval_method = "dense"
         alpha = 1.0
