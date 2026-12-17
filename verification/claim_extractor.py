@@ -237,7 +237,12 @@ def _fallback_extraction(answer: str, source_answer: Optional[str] = None) -> li
         clauses = _split_compound_sentence(sentence)
         for clause in clauses:
             clause = clause.strip()
-            clause_clean = re.sub(r"\s*\(Page\s+\d+\)\.?$", "", clause, flags=re.IGNORECASE).strip()
+            clause_clean = re.sub(
+                r"\s*(?:\(Page\s+\d+\)|\[[^\[\]]+,\s*Page\s+\d+\])\.?$",
+                "",
+                clause,
+                flags=re.IGNORECASE,
+            ).strip()
             clause_clean = re.sub(r"^\s*[-*•]\s+", "", clause_clean).strip()
             clause_clean = clause_clean.rstrip(".")
             if len(clause_clean) > 10:
@@ -259,11 +264,33 @@ def _fallback_extraction(answer: str, source_answer: Optional[str] = None) -> li
     return _assign_spans(claims, span_target)
 
 
+def deduplicate_claims(claims: list[dict]) -> list[dict]:
+    """
+    Remove duplicate or near-identical claims (for example from overlapping chunks)
+    while preserving order, spans, and sequential claim IDs.
+    """
+    deduped: list[dict] = []
+    seen_norm: set[str] = set()
+    for c in claims:
+        txt = (c.get("claim_text") or "").strip()
+        if not txt:
+            continue
+        norm = re.sub(r"\s+", " ", re.sub(r"[^\w\s.%-]", "", txt.lower())).strip()
+        if not norm or norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        updated = dict(c)
+        updated["claim_id"] = f"claim_{len(deduped) + 1:03d}"
+        deduped.append(updated)
+    return deduped
+
+
 _ABSTENTION_MARKERS = (
     "unrelated to the",
     "does not contain relevant information",
     "doesn't provide enough information",
     "does not provide enough information",
+    "not supported by the uploaded pdf",
     "cannot provide an answer",
     "no relevant evidence",
     "available evidence was not sufficient",
@@ -309,9 +336,12 @@ def extract_claims(
         claims, actual_method, extraction_error = extract_claims_with_llm(
             factual_body, model_name, api_key
         )
+        claims = deduplicate_claims(claims)
         _assign_spans(claims, answer)
     elif method == "rule_based":
         claims = _fallback_extraction(factual_body, source_answer=answer)
+        claims = deduplicate_claims(claims)
+        _assign_spans(claims, answer)
         actual_method = "rule_based"
     else:
         raise ValueError(f"Unknown extraction method: {method}")

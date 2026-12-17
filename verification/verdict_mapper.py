@@ -188,6 +188,21 @@ def compute_overall_verification_status(
         "unverified_error": round(unverified_err / total, 4) if total else 0.0,
     }
 
+    ext_sup = sum(1 for v in verdicts if not v.get("unverified") and v.get("external_status", "SUPPORTED" if v.get("verdict") == Verdict.SUPPORTED else "UNSUPPORTED") == "SUPPORTED")
+    ext_unsup = sum(1 for v in verdicts if not v.get("unverified") and v.get("external_status", "UNSUPPORTED" if v.get("verdict") in (Verdict.CONTRADICTED, Verdict.INSUFFICIENT, Verdict.PARTIALLY_SUPPORTED) else "NEUTRAL") == "UNSUPPORTED")
+    ext_neu = sum(1 for v in verdicts if not v.get("unverified") and v.get("external_status", "NEUTRAL" if v.get("verdict") == Verdict.NOT_VERIFIABLE else "") == "NEUTRAL")
+
+    if unverified_err > 0 or verification_status == "error":
+        overall_ext_label = "ERROR"
+    elif total == 0:
+        overall_ext_label = "NEUTRAL" if abstained else "NO_CLAIMS"
+    elif ext_unsup > 0:
+        overall_ext_label = "UNSUPPORTED"
+    elif ext_sup > 0:
+        overall_ext_label = "SUPPORTED"
+    else:
+        overall_ext_label = "NEUTRAL"
+
     return {
         "label": label,
         "category_code": category_code,
@@ -203,6 +218,17 @@ def compute_overall_verification_status(
             "partially_supported": partially_supported,
             "not_verifiable": not_verifiable,
             "unverified_error": unverified_err,
+        },
+        "external_3label_summary": {
+            "overall_label": overall_ext_label,
+            "supported": ext_sup,
+            "unsupported": ext_unsup,
+            "neutral": ext_neu,
+            "error": unverified_err,
+            "unsupported_breakdown": {
+                "contradicted": contradicted,
+                "not_established": insufficient + partially_supported,
+            },
         },
     }
 
@@ -227,6 +253,7 @@ def verify_all_claims(
     llm_model_name: str = "gemini-2.0-flash",
     api_key: Optional[str] = None,
     enable_five_level: bool = True,
+    unsupported_includes_insufficient: bool = True,
 ) -> dict:
     """
     Verify all extracted claims against evidence using batched NLI + Phase 4 analyzers.
@@ -315,6 +342,7 @@ def verify_all_claims(
             evidence_coverage=matched_info.get("evidence_coverage"),
             has_conflicting_sources=matched_info.get("has_conflicting_evidence", False),
             enable_five_level=enable_five_level,
+            unsupported_includes_insufficient=unsupported_includes_insufficient,
         )
         verdicts.append(verdict)
         if verdict.get("error") and verdict["error"] not in errors:

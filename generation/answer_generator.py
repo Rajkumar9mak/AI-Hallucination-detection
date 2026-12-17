@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 def _build_context(evidence_chunks: list[dict]) -> str:
-    """Format retrieved evidence chunks into a context string."""
+    """Format retrieved evidence chunks into a context string with full traceability."""
     if not evidence_chunks:
         return "No evidence was retrieved."
 
@@ -27,9 +27,11 @@ def _build_context(evidence_chunks: list[dict]) -> str:
     for i, chunk in enumerate(evidence_chunks, 1):
         source = chunk.get("source_name", "Unknown")
         page = chunk.get("page_number", "?")
+        section = chunk.get("section") or (chunk.get("metadata") or {}).get("section") or "General"
+        chunk_id = chunk.get("chunk_id", "?")
         text = chunk.get("text", "")
         parts.append(
-            f"[Evidence {i}] (Source: {source}, Page: {page})\n{text}"
+            f"[Evidence {i}] (Source: {source}, Page: {page}, Section: {section}, Chunk: {chunk_id})\n{text}"
         )
     return "\n\n".join(parts)
 
@@ -175,37 +177,47 @@ def _extractive_answer_fallback(query: str, evidence_chunks: list[dict]) -> str:
     if not scored_candidates or scored_candidates[0][0] < 4.0:
         return "The retrieved evidence does not contain enough information to answer this question."
 
+    max_sentences = 4 if len(evidence_chunks) >= 8 else 2
     top_score = scored_candidates[0][0]
-    chosen: list[tuple[str, int]] = []
+    chosen: list[tuple[str, int, str]] = []
     seen_norm: set[str] = set()
+    seen_token_sets: list[set[str]] = []
 
-    for score, cand, p_num, _ in scored_candidates:
-        if len(chosen) >= 2:
+    for score, cand, p_num, src_name in scored_candidates:
+        if len(chosen) >= max_sentences:
             break
-        if chosen and score < top_score * 0.7:
+        if chosen and score < top_score * (0.45 if max_sentences > 2 else 0.7):
             break
         norm = cand.lower().strip(" .")
+        tok_set = set(re.findall(r"\w+", norm))
         if norm in seen_norm or any(norm in prev or prev in norm for prev in seen_norm):
             continue
+        if any(
+            (len(tok_set & prev_t) / max(1, len(tok_set | prev_t))) >= 0.85
+            for prev_t in seen_token_sets
+        ):
+            continue
         seen_norm.add(norm)
-        chosen.append((cand.strip(), p_num))
+        seen_token_sets.append(tok_set)
+        chosen.append((cand.strip(), p_num, src_name))
 
     parts: list[str] = []
-    for text_part, p_num in chosen:
+    for text_part, p_num, src_name in chosen:
         if not text_part.endswith((".", "!", "?")):
             text_part += "."
-        parts.append(f"{text_part} (Page {p_num}).")
+        parts.append(f"{text_part} [{src_name}, Page {p_num}].")
 
     return " ".join(parts)
 
 
-_GENERATION_PROMPT = """You are a knowledgeable assistant that answers questions based ONLY on the provided evidence documents. Follow these rules strictly:
+_GENERATION_PROMPT = """You are a rigorous PDF-grounded assistant that answers questions strictly and exclusively from the provided evidence excerpts. Follow ALL rules below:
 
-1. Use ONLY the information from the evidence below to answer the question.
-2. If the evidence does not contain enough information to answer fully, say so explicitly instead of guessing.
-3. If the question is unrelated to the provided evidence, state that the evidence does not address it.
-4. Do NOT invent facts, citations, page numbers, or document names that are not in the evidence.
-5. Keep your response concise, factual, and grounded. Include document/page references when present in the evidence.
+1. Answer using ONLY facts explicitly present in EVIDENCE. Do NOT rely on prior model memory or external knowledge.
+2. Distinguish between separate Source documents: never blend facts from two different PDFs into one claim without identifying each source.
+3. If the user asks specifically about one PDF, prioritize and answer strictly from that document's excerpts.
+4. If the evidence is partial, ambiguous, or missing required details, explicitly state what is missing instead of guessing or fabricating numbers, dates, names, or citations.
+5. If the question is outside the uploaded PDFs, reply: "This question is not supported by the uploaded PDF documents."
+6. Include exact source and page references (e.g., [filename, Page X]) for factual claims. Never invent page numbers, section titles, chunk IDs, or URLs.
 
 EVIDENCE:
 {context}
@@ -213,7 +225,68 @@ EVIDENCE:
 QUESTION:
 {query}
 
-ANSWER (based only on the evidence above):"""
+ANSWER (based strictly and exclusively on the evidence above):"""
+
+
+def format_grounded_response(
+    answer: str,
+    evidence_chunks: list[dict],
+    evidence_status: str = "UNSUPPORTED",
+    is_unrelated: bool = False,
+) -> dict:
+    """
+    Build structured presentation fields (Answer, Evidence, Sources, Evidence Status)
+    for display and audit without polluting raw claim-extraction prose.
+    """
+    sources: list[dict] = []
+    seen_keys: set[tuple] = set()
+    ev_snippets: list[dict] = []
+    for ch in evidence_chunks or []:
+        src = ch.get("source_name", "Unknown")
+        pg = ch.get("page_number")
+        sec = ch.get("section") or (ch.get("metadata") or {}).get("section")
+        cid = ch.get("chunk_id")
+        txt = (ch.get("text") or "").strip()
+        key = (src, pg, cid)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            sources.append({
+                "source_name": src,
+                "page_number": pg,
+                "section": sec,
+                "chunk_id": cid,
+            })
+            ev_snippets.append({
+                "source_name": src,
+                "page_number": pg,
+                "section": sec,
+                "chunk_id": cid,
+                "excerpt": txt[:320] + ("..." if len(txt) > 320 else ""),
+            })
+
+    status_label = "NOT FOUND IN UPLOADED PDFS" if is_unrelated else evidence_status
+    md_lines = [f"### Answer\n{answer.strip()}"]
+    if ev_snippets:
+        md_lines.append("### Evidence")
+        for s in ev_snippets[:5]:
+            sec_part = f", Section `{s['section']}`" if s.get("section") else ""
+            md_lines.append(
+                f"- **{s['source_name']}** (Page {s['page_number']}{sec_part}, Chunk `{s['chunk_id']}`): \"{s['excerpt']}\""
+            )
+    if sources:
+        md_lines.append("### Sources")
+        for s in sources:
+            sec_part = f" | Section: {s['section']}" if s.get("section") else ""
+            md_lines.append(f"- `{s['source_name']}` — Page {s['page_number']}{sec_part} (`{s['chunk_id']}`)")
+    md_lines.append(f"### Evidence Status\n**{status_label}**")
+
+    return {
+        "answer": answer.strip(),
+        "evidence": ev_snippets,
+        "sources": sources,
+        "evidence_status": status_label,
+        "formatted_markdown": "\n\n".join(md_lines),
+    }
 
 
 def generate_answer(
@@ -318,6 +391,11 @@ def generate_answer(
         "latency_ms": latency_ms,
         "token_count": token_count,
         "prompt": prompt,
+        "structured_response": format_grounded_response(
+            answer=answer,
+            evidence_chunks=evidence_chunks,
+            evidence_status="PENDING_VERIFICATION",
+        ),
     }
 
     logger.info(

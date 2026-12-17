@@ -236,7 +236,7 @@ def _extract_structural_blocks(text: str, initial_section: Optional[str] = None)
         blk = blocks[i]
         if blk["is_heading_only"] and i + 1 < len(blocks):
             nxt = blocks[i + 1]
-            combined_text = f"{blk['text']}\n{nxt['text']}"
+            combined_text = text[blk["char_start"]:nxt["char_end"]]
             merged_blocks.append({
                 "text": combined_text,
                 "char_start": blk["char_start"],

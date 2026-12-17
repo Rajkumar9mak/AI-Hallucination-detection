@@ -33,6 +33,54 @@ def _is_non_verifiable_claim(claim_text: str) -> bool:
     return bool(_SUBJECTIVE_MARKERS.search(claim_text or ""))
 
 
+def map_verdict_taxonomy(
+    verdict: str,
+    is_error: bool = False,
+    unsupported_includes_insufficient: bool = True,
+) -> dict:
+    """
+    Map 5-level operational verdicts into clean 4-state internal taxonomy
+    (SUPPORTED, CONTRADICTED, NOT_ESTABLISHED, NEUTRAL, plus ERROR) and
+    3-label external classification (SUPPORTED, UNSUPPORTED, NEUTRAL, plus ERROR).
+    """
+    if is_error:
+        return {
+            "internal_status": "ERROR",
+            "external_status": "ERROR",
+            "unsupported_reason": None,
+        }
+    if verdict == Verdict.SUPPORTED:
+        return {
+            "internal_status": "SUPPORTED",
+            "external_status": "SUPPORTED",
+            "unsupported_reason": None,
+        }
+    if verdict == Verdict.CONTRADICTED:
+        return {
+            "internal_status": "CONTRADICTED",
+            "external_status": "UNSUPPORTED",
+            "unsupported_reason": "contradicted",
+        }
+    if verdict == Verdict.PARTIALLY_SUPPORTED:
+        return {
+            "internal_status": "NOT_ESTABLISHED",
+            "external_status": "UNSUPPORTED" if unsupported_includes_insufficient else "NEUTRAL",
+            "unsupported_reason": "partially_supported",
+        }
+    if verdict == Verdict.INSUFFICIENT:
+        return {
+            "internal_status": "NOT_ESTABLISHED",
+            "external_status": "UNSUPPORTED" if unsupported_includes_insufficient else "NEUTRAL",
+            "unsupported_reason": "not_established",
+        }
+    # Verdict.NOT_VERIFIABLE or non-factual neutral statement
+    return {
+        "internal_status": "NEUTRAL",
+        "external_status": "NEUTRAL",
+        "unsupported_reason": None,
+    }
+
+
 def _compute_evidence_confidence(
     evidence_coverage: Optional[float],
     numerical_checks: list[dict],
@@ -80,6 +128,7 @@ def aggregate_claim_verdict(
     evidence_coverage: Optional[float] = None,
     has_conflicting_sources: bool = False,
     enable_five_level: bool = True,
+    unsupported_includes_insufficient: bool = True,
 ) -> dict:
     """
     Aggregate all verification signals for a single claim into a structured verdict record.
@@ -257,6 +306,31 @@ def aggregate_claim_verdict(
     )
 
     verification_status = "error" if is_error else ("fallback" if is_fallback else "completed")
+    taxonomy = map_verdict_taxonomy(
+        verdict=verdict,
+        is_error=is_error,
+        unsupported_includes_insufficient=unsupported_includes_insufficient,
+    )
+
+    sup_ids = {id(x) for x in supporting_evidence}
+    con_ids = {id(x) for x in contradicting_evidence}
+    evidence_citations = [
+        {
+            "chunk_id": ev.get("chunk_id", ""),
+            "source_name": ev.get("source_name", "unknown"),
+            "page_number": ev.get("page_number"),
+            "section": ev.get("section"),
+            "retrieved_via": ev.get("retrieved_via", "initial"),
+            "support_role": (
+                "supporting" if id(ev) in sup_ids
+                else ("contradicting" if id(ev) in con_ids else "context")
+            ),
+            "text_excerpt": (ev.get("text") or "")[:280],
+            "nli_label": ev.get("nli_label", ""),
+            "nli_scores": ev.get("nli_scores", {}),
+        }
+        for ev in all_evidence_list
+    ]
 
     return {
         "claim_id": claim_id,
@@ -266,6 +340,10 @@ def aggregate_claim_verdict(
         "matched_text": claim_data.get("matched_text"),
         "claim_types": claim_data.get("claim_types", ["general"]),
         "verdict": verdict,
+        "internal_status": taxonomy["internal_status"],
+        "external_status": taxonomy["external_status"],
+        "unsupported_reason": taxonomy["unsupported_reason"],
+        "evidence_citations": evidence_citations,
         "evidence_confidence": evidence_confidence,
         "model_confidence": model_confidence,
         # Backward-compatible scalar alias (only populated from genuine NLI scores)

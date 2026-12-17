@@ -55,6 +55,74 @@ def _enrich_chunk_traceability(chunk: dict, method: str) -> dict:
     return item
 
 
+def detect_target_documents(query: str, available_sources: list[str]) -> list[str]:
+    """
+    Detect when a user query unambiguously targets specific indexed document(s).
+    Returns a matching subset of ``available_sources``, or [] to search all.
+    """
+    if not query or len(available_sources) <= 1:
+        return []
+    q_low = query.lower()
+    if any(
+        phrase in q_low
+        for phrase in (
+            "both pdf", "both paper", "both document", "all pdf", "all document",
+            "compare both", "compare the two", "between the two", "across both",
+        )
+    ):
+        return []
+
+    ordered_sources = sorted(set(available_sources))
+    matched: list[str] = []
+
+    # 1. Direct filename or stem match
+    for src in ordered_sources:
+        stem = Path(src).stem.lower()
+        if src.lower() in q_low or (len(stem) >= 4 and stem in q_low):
+            matched.append(src)
+    if 0 < len(matched) < len(ordered_sources):
+        return matched
+
+    # 2. Known paper/topic signatures when both target PDFs are present (only if strict subset matches)
+    sig_rules = [
+        (("mathematics", "zhang", "mitrana", "00856", "hallucination mitigation"), ("mathematics", "00856", "mitigation")),
+        (("emnlp", "raghalu", "zimmerman", "tredup", "two-tiered", "two tiered", "no-info"), ("emnlp", "2024")),
+    ]
+    matched_sigs: list[str] = []
+    for query_hints, src_hints in sig_rules:
+        if any(h in q_low for h in query_hints):
+            for src in ordered_sources:
+                if any(sh in src.lower() for sh in src_hints) and src not in matched_sigs:
+                    matched_sigs.append(src)
+    if 0 < len(matched_sigs) < len(ordered_sources):
+        return matched_sigs
+
+    # 3. Ordinal hints ("first pdf" / "second pdf") when corpus size == 2
+    if len(ordered_sources) == 2:
+        # Canonical order: [PDF1=mathematics..., PDF2=2024.emnlp...] if both exist, else sorted
+        pdf1 = next((s for s in ordered_sources if "mathematics" in s.lower()), ordered_sources[0])
+        pdf2 = next((s for s in ordered_sources if s != pdf1), ordered_sources[1])
+        if any(k in q_low for k in ("first pdf", "first paper", "pdf 1", "paper 1", "document 1")):
+            return [pdf1]
+        if any(k in q_low for k in ("second pdf", "second paper", "pdf 2", "paper 2", "document 2")):
+            return [pdf2]
+
+    return []
+
+
+def is_exhaustive_query(query: str) -> bool:
+    """Detect list/enumeration/section-wide/table queries requiring higher recall."""
+    q_low = (query or "").lower()
+    return any(
+        marker in q_low
+        for marker in (
+            "list all", "all methods", "all techniques", "all datasets", "all models",
+            "all tables", "complete list", "every ", "summarize section", "overview of section",
+            "all four", "all 4", "all three", "all 3", "taxonomy", "compare all",
+        )
+    )
+
+
 class RetrieverManager:
     """
     Manages BM25 and FAISS stores and provides a unified retrieval API.
@@ -141,11 +209,14 @@ class RetrieverManager:
         reranker_threshold: Optional[float] = None,
         enable_query_expansion: bool = True,
         enable_query_rewriting: bool = False,
+        source_filter: Optional[list[str]] = None,
+        auto_scope: bool = True,
+        exhaustive_mode: Optional[bool] = None,
     ) -> dict:
         """
         Retrieve relevant chunks and return a complete Phase 3 retrieval report
         including score breakdowns, source/page traceability, optional reranking,
-        and multi-signal retrieval confidence assessment.
+        document scoping, exhaustive sibling expansion, and confidence assessment.
         """
         if method not in ("bm25", "dense", "hybrid"):
             raise ValueError(f"Unknown retrieval method: {method}")
@@ -166,22 +237,40 @@ class RetrieverManager:
                 query_processing=q_trace,
                 latency_ms=0.0,
             )
+            report["source_filter"] = list(source_filter) if source_filter else []
+            report["exhaustive_mode"] = False
             self.last_retrieval_report = report
             return report
 
-        candidate_k = max(top_k * 2, top_k + 5) if use_reranker else top_k
+        indexed_chunks = self.bm25_store.chunks or self.faiss_store.chunks or []
+        available_sources = sorted({str(c.get("source_name")) for c in indexed_chunks if c.get("source_name")})
+
+        active_filter: list[str] = []
+        if source_filter:
+            active_filter = [s for s in source_filter if s in available_sources] or list(source_filter)
+        elif auto_scope and len(available_sources) > 1:
+            active_filter = detect_target_documents(q_trace["original_query"], available_sources)
+
+        is_exhaustive = bool(exhaustive_mode) if exhaustive_mode is not None else is_exhaustive_query(q_trace["original_query"])
+        effective_top_k = max(top_k, 10) if is_exhaustive else top_k
+
+        candidate_k = max(effective_top_k * 2, effective_top_k + 5) if use_reranker else effective_top_k
+        fetch_k = candidate_k
+        if active_filter and indexed_chunks:
+            fetch_k = min(len(indexed_chunks), max(candidate_k * 6, 40))
+
         retrieval_error: Optional[str] = None
         results: list[dict] = []
 
         try:
             if method == "bm25":
-                results = self._retrieve_bm25(effective_query, candidate_k)
+                results = self._retrieve_bm25(effective_query, fetch_k)
             elif method == "dense":
-                results = self._retrieve_dense(effective_query, candidate_k)
+                results = self._retrieve_dense(effective_query, fetch_k)
             else:
                 results = self._retrieve_hybrid(
                     query=effective_query,
-                    top_k=candidate_k,
+                    top_k=fetch_k,
                     alpha=alpha,
                     rrf_k=rrf_k,
                     dense_weight=dense_weight,
@@ -191,6 +280,10 @@ class RetrieverManager:
             retrieval_error = f"{type(e).__name__}: {e}"
             logger.exception("Retrieval failed (%s): %s", method, retrieval_error)
             results = []
+
+        if active_filter:
+            allowed_set = set(active_filter)
+            results = [ch for ch in results if ch.get("source_name") in allowed_set]
 
         results = [_enrich_chunk_traceability(ch, method) for ch in results]
 
@@ -206,7 +299,7 @@ class RetrieverManager:
                 model_name=reranker_model,
                 device=self._embedding_device,
                 score_threshold=reranker_threshold,
-                top_k=top_k,
+                top_k=effective_top_k,
             )
             results = rerank_res["chunks"]
             reranking_applied = bool(rerank_res["applied"])
@@ -214,9 +307,40 @@ class RetrieverManager:
             reranker_error = rerank_res.get("error")
             active_reranker = rerank_res.get("reranker_used")
             if not reranking_applied:
-                results = results[:top_k]
+                results = results[:effective_top_k]
         else:
-            results = results[:top_k]
+            results = results[:effective_top_k]
+
+        # Exhaustive sibling expansion: include contiguous chunks in the same (source, section) or table when requested
+        if is_exhaustive and results and indexed_chunks:
+            seen_cids = {c.get("chunk_id") for c in results}
+            allowed_set = set(active_filter) if active_filter else None
+            seed_pairs = {
+                (c.get("source_name"), c.get("section"))
+                for c in results[:3]
+                if c.get("section")
+            }
+            seed_table_pages = {
+                (c.get("source_name"), c.get("page_number"))
+                for c in results[:3]
+                if (c.get("metadata") or {}).get("chunk_type") == "table" or "[Table]" in c.get("text", "")
+            }
+            max_exh = min(len(indexed_chunks), max(effective_top_k + 6, 16))
+            for cand in indexed_chunks:
+                if len(results) >= max_exh:
+                    break
+                cid = cand.get("chunk_id")
+                if cid in seen_cids:
+                    continue
+                if allowed_set and cand.get("source_name") not in allowed_set:
+                    continue
+                in_sec = (cand.get("source_name"), cand.get("section")) in seed_pairs
+                in_tbl_page = (cand.get("source_name"), cand.get("page_number")) in seed_table_pages
+                if in_sec or in_tbl_page:
+                    enriched = _enrich_chunk_traceability(dict(cand), f"{method}_exhaustive")
+                    enriched["score"] = enriched.get("score") or 0.0
+                    results.append(enriched)
+                    seen_cids.add(cid)
 
         dense_scores = [
             {
@@ -263,10 +387,12 @@ class RetrieverManager:
             latency_ms=elapsed_ms,
         )
         self.last_retrieval_report = report
+        report["source_filter"] = active_filter
+        report["exhaustive_mode"] = is_exhaustive
 
         logger.info(
-            "Retrieval (%s, top_k=%d, conf=%s): %d results in %.1fms",
-            method, top_k, report["classification"], len(results), elapsed_ms,
+            "Retrieval (%s, top_k=%d, filter=%s, exh=%s, conf=%s): %d results in %.1fms",
+            method, top_k, active_filter or "all", is_exhaustive, report["classification"], len(results), elapsed_ms,
         )
         return report
 
@@ -284,6 +410,9 @@ class RetrieverManager:
         reranker_threshold: Optional[float] = None,
         enable_query_expansion: bool = True,
         enable_query_rewriting: bool = False,
+        source_filter: Optional[list[str]] = None,
+        auto_scope: bool = True,
+        exhaustive_mode: Optional[bool] = None,
     ) -> list[dict]:
         """
         Retrieve relevant chunks for a query (backward-compatible list return).
@@ -302,6 +431,9 @@ class RetrieverManager:
             reranker_threshold=reranker_threshold,
             enable_query_expansion=enable_query_expansion,
             enable_query_rewriting=enable_query_rewriting,
+            source_filter=source_filter,
+            auto_scope=auto_scope,
+            exhaustive_mode=exhaustive_mode,
         )
         return report["retrieved_chunks"]
 
